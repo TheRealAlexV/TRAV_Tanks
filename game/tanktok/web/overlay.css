@@ -510,6 +510,18 @@ b { font-weight: 700; color: var(--text); }
 /* ========================================================================
    Shell menu, 720x260
    ======================================================================== */
+/* Permanent OBS browser source: until a menu is open the page is untouched
+   video. Nothing is painted, so a capture is fully transparent. */
+.stage-shells .panel.shells {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 150ms linear;
+}
+.stage-shells .panel.shells.on {
+  opacity: 1;
+  visibility: visible;
+}
+
 .shell-head {
   flex: 0 0 58px;
   display: flex;

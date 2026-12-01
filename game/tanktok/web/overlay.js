@@ -407,16 +407,28 @@
   }
 
   let shellKey = '';
+
+  /* A permanent OBS source: with no menu open the page paints nothing at all,
+     so it can sit in the scene all stream. The class is the only switch. */
+  function setShellsOpen(open) {
+    const panel = document.querySelector('.panel.shells');
+    if (panel) panel.classList.toggle('on', !!open);
+  }
+
   function renderShells(m) {
     const menu = m.shellMenu;
     const demoTag = document.getElementById('demoTag');
     if (demoTag) demoTag.style.display = m.demo ? '' : 'none';
     if (!menu) {
-      text('gifter', 'NO MENU OPEN');
-      text('shellSecs', '00');
+      setShellsOpen(false);
+      shellKey = '';
+      shellEndsAt = 0;
+      const g = document.getElementById('grid');
+      if (g) g.innerHTML = '';
       return;
     }
     const key = [menu.gifter, menu.page || 1, (menu.shells || []).length].join('|');
+    setShellsOpen(true);
     if (key === shellKey) return;
     shellKey = key;
     text('gifter', menu.gifter);
@@ -443,6 +455,7 @@
     text('shellSecs', String(Math.ceil(menu.seconds)).padStart(2, '0'));
     shellEndsAt = performance.now() + menu.seconds * 1000;
     shellTotal = menu.total || 20;
+    setShellsOpen(true);
   }
 
   let shellEndsAt = 0, shellTotal = 20;
@@ -472,11 +485,18 @@
   }
 
   function startDemo() {
+    /* /shells is a browser source that must stay blank on stream: its demo is
+       opt-in (?demo=1) or offline-only, never a fallback when data is missing. */
+    if (page === 'shells' && params.get('demo') !== '1' && location.protocol !== 'file:') {
+      renderShells({ demo: false, shellMenu: null });
+      return;
+    }
     const m = demoModel(Number(params.get('n')) || 6);
     if (params.get('bot') === '1') {
       const bot = m.teams[0].concat(m.teams[1]).find((p) => p.bot);
       if (bot) { m.current = bot; m.aim = 44; m.power = 100; }
     }
+    if (page === 'shells' && params.get('menu') === '0') m.shellMenu = null;
     apply(m);
   }
 
@@ -499,7 +519,11 @@
         + 'border:1px solid #6b5320;border-radius:3px;padding:5px 8px;';
       document.body.appendChild(chip);
     }
-    chip.style.display = on ? '' : 'none';
+    /* /shells is a permanent broadcast source: a chip over a closed menu is
+       noise on air, so it only shows there when a menu is actually up. */
+    const shellsPanel = page === 'shells' ? document.querySelector('.panel.shells') : null;
+    const chipAllowed = !(page === 'shells' && !(shellsPanel && shellsPanel.classList.contains('on')));
+    chip.style.display = on && chipAllowed ? '' : 'none';
     const panel = document.querySelector('.panel');
     if (panel) panel.style.opacity = on ? '0.55' : '';
   }
@@ -509,6 +533,23 @@
     const wait = reconnectMs;
     reconnectMs = Math.min(reconnectMs * 2, 10000);
     reconnectTimer = setTimeout(() => { reconnectTimer = null; tryLive(); }, wait);
+  }
+
+  /* The bridge adds shell_menu to the 0x03 state; the rest of that frame is
+     not needed here, so /shells must not wait for viewer fields to appear. */
+  function shellState(st) {
+    return {
+      demo: false,
+      round: Number(st.round) || 0,
+      wins: Array.isArray(st.wins) ? st.wins : [0, 0],
+      modeLabel: String(st.mode || '').toUpperCase(),
+      phase: String(st.phase || ''),
+      teams: [[], []],
+      current: null,
+      hearts: [[0, 0], [0, 0]],
+      clock: { seconds: 0, total: 30 },
+      shellMenu: st.shell_menu || st.shellMenu || null,
+    };
   }
 
   function tryLive() {
@@ -525,7 +566,7 @@
       if (!bytes.length || bytes[0] !== 3) return;
       let st;
       try { st = JSON.parse(dec.decode(bytes.subarray(1))); } catch (e) { return; }
-      const m = fromState(st);
+      const m = page === 'shells' ? shellState(st) : fromState(st);
       if (!m) return;
       liveEver = true;
       reconnectMs = 1000;                // healthy link: back to the short wait
