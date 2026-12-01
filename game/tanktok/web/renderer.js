@@ -6,7 +6,8 @@
  * shape glyphs, no ANSI, no font loading, no external assets.
  *
  * Grid is pinned: 120 cols x 33 rows, 6x12 px cells, a 720x396 canvas
- * letterboxed inside the 720x405 browser source on an opaque black page.
+ * letterboxed (4 px above, 5 px below) inside the 720x405 browser source on an
+ * opaque black page. See web/index.html for why 405 is not filled.
  */
 (() => {
   const COLS = 120, ROWS = 33;

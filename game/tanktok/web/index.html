@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tanktok</title>
+<link rel="icon" href="data:,">
 <style>
   html, body {
     margin: 0;
@@ -13,17 +14,25 @@
     background: #000;
     overflow: hidden;
   }
+  /* This page is a fixed 720x405 OBS browser source. The panel is the game's own
+     grid: 120 cols x 33 rows of 6x12 px = 720x396 at 1:1. 405 is not a multiple
+     of the 12 px row height (12.27 px/row), so a canvas that filled 405 would
+     need fractional cell heights and a blurred pixel grid. The remaining 9 px is
+     therefore a deliberate letterbox: 4 px above, 5 px below. It is pinned at an
+     integer offset (never flex-centred, which lands on y=4.5 and puts every
+     pixel row on a half-pixel edge). The page background is opaque black, so the
+     band is invisible today; if /game is ever made transparent it shows as two
+     transparent bands outside the pixel grid, which is the intended look. */
   body {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: center;
   }
-  /* 720x396 grid centred in the 720x405 browser source: the extra 9px is
-     invisible black padding, 4.5px above and below. */
   #panel {
     display: block;
     width: 720px;
     height: 396px;
+    margin-top: 4px;
     background: #000;
     image-rendering: pixelated;
     image-rendering: crisp-edges;

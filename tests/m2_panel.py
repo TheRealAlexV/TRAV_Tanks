@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import select
 import socket
 import struct
@@ -43,6 +44,35 @@ PLAN_STATE_KEYS = {
     "paused", "bots",
 }
 PLAN_TANK_KEYS = {"index", "team", "hp", "max_hp", "alive", "ammo", "charge"}
+
+
+NGINX_CONF = ROOT / "deploy" / "nginx-tanktok.conf"
+# Pages the panel actually serves; every src=/href= in them must resolve.
+PAGES = ("/", "/game", "/turn", "/roster", "/shells", "/rules", "/control")
+
+
+def http_get(port: int, path: str) -> tuple[int, dict, bytes]:
+    """Plain HTTP/1.1 GET; the server answers and closes, so read to EOF."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        sock.sendall(
+            f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode())
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        sock.close()
+    head, _, body = b"".join(chunks).partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split()[1])
+    headers = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        headers[name.strip().lower()] = value.strip()
+    return status, headers, body
 
 
 def free_port() -> int:
@@ -268,6 +298,33 @@ def main() -> int:
         for length in delta_lengths:
             assert length % CELL_SIZE == 0, f"delta length {length} is not a multiple of 14"
         print(f"ok 5: {len(delta_lengths)} deltas checked, every payload a multiple of 14")
+
+        # 6. every asset the served pages reference resolves 200, and every one
+        # of them is proxied by the deployed nginx vhost. The vhost used to list
+        # static assets by hand and /renderer.js was left out, so the browser got
+        # nginx's blanket 404 while the game server was serving the file fine.
+        nginx = NGINX_CONF.read_text()
+        proxied = set(re.findall(r"location\s*=\s*(/\S+)\s*\{", nginx))
+        assets: dict[str, set[str]] = {}
+        for page in PAGES:
+            status, _headers, body = http_get(port, page)
+            assert status == 200, f"page {page} returned {status}, expected 200"
+            for ref in re.findall(r'(?:src|href)="(/[^"]*)"', body.decode()):
+                assets.setdefault(ref, set()).add(page)
+        assert "/renderer.js" in assets, "no page references /renderer.js; parse broke"
+        for asset, pages in sorted(assets.items()):
+            status, headers, body = http_get(port, asset)
+            assert status == 200, f"{asset} (used by {sorted(pages)}) returned {status}"
+            assert body, f"{asset} returned an empty body"
+            if asset.endswith(".js"):
+                assert "javascript" in headers.get("content-type", ""), (
+                    f"{asset} served as {headers.get('content-type')!r}, not JavaScript")
+            assert asset in proxied, (
+                f"{asset} is served by the game but missing from {NGINX_CONF.name}; "
+                f"nginx would 404 it on the live site")
+        print(f"ok 6: {len(assets)} assets referenced by {len(PAGES)} pages all 200 "
+              f"and all proxied in nginx")
+
         print("PASS")
         return 0
     finally:
