@@ -1,0 +1,663 @@
+// The bridge: TikBox in, credits and turns out, the game on both sides.
+//
+//   TikBox gift  -> ledger.applyGift (deduped) -> seat if new -> turn credit
+//   TikBox chat  -> if the sender controls the turn -> grammar -> turn.feed
+//   TikBox like  -> ledger.applyLikes + Special Round counter (every 1000)
+//   turn command -> game socket;  game state -> turn.startRound on a round edge
+//
+// No HTTP server: run it beside the game and the panel.
+// Env: TIKBOX_WS_URL, TIKTOK_STREAM_ID ("*" = every stream), GAME_WS_URL,
+// TANKTOK_DB, TANKTOK_BRIDGE_TOKEN (authenticates this socket to the game;
+// unset = the game keeps its open legacy behaviour).
+
+import { EventEmitter } from 'node:events';
+import { pathToFileURL } from 'node:url';
+
+import { open } from './store.mjs';
+import { Ledger } from './credits.mjs';
+import { Seats } from './seats.mjs';
+import { TurnEngine } from './turn.mjs';
+import { TikBoxClient } from './tikbox.mjs';
+import { GameClient } from './game.mjs';
+import { ShellMenu, MENU_MS } from './menu.mjs';
+import { LikeBank } from './likes.mjs';
+import { DEFAULT_DB_PATH } from './config.mjs';
+
+/** Likes that fire one Special Round (PLAN 5.8). */
+export const SPECIAL_ROUND_LIKES = 1000;
+
+/** How often the turn clock and overlay publisher are driven. */
+const TICK_MS = 250;
+
+/** Friendly shell names for the overlay menu, matching the premium set. */
+const SHELL_NAMES = Object.freeze({
+  eventhorizon: 'EVENT HORIZON',
+  phaseshift: 'PHASE SHIFT',
+  armageddon: 'ARMAGEDDON',
+  tectonic: 'TECTONIC FURY',
+  quantumecho: 'QUANTUM ECHO',
+  anglerlure: "ANGLER'S LURE",
+  foxfire: 'FOXFIRE',
+  hardlight: 'HARDLIGHT LANCE',
+  paradox: 'PARADOX',
+  atomicbreath: 'ATOMIC BREATH',
+  sporebloom: 'SPORE BLOOM',
+  burrower: 'BURROWER',
+  serpent: 'SERPENT',
+  constellation: 'CONSTELLATION',
+  broadside: 'BROADSIDE',
+  glyph: 'GLYPH',
+});
+
+/** Game team int (0/1) -> engine team letter. */
+const teamLetter = (team) => (Number(team) === 0 ? 'A' : 'B');
+
+export function createBridge(config = {}) {
+  const cfg = {
+    tikboxUrl: config.tikboxUrl ?? process.env.TIKBOX_WS_URL ?? 'wss://tikbox.vaninollc.com/ws',
+    streamId: config.streamId ?? process.env.TIKTOK_STREAM_ID ?? '*',
+    gameUrl: config.gameUrl ?? process.env.GAME_WS_URL ?? 'ws://127.0.0.1:8090/game',
+    bridgeToken: config.bridgeToken ?? process.env.TANKTOK_BRIDGE_TOKEN ?? null,
+    dbPath: config.dbPath ?? process.env.TANKTOK_DB ?? DEFAULT_DB_PATH,
+    log: config.log ?? ((line) => console.log(`[bridge] ${line}`)),
+    WebSocketImpl: config.WebSocketImpl,
+  };
+
+  const log = cfg.log;
+  const events = new EventEmitter();
+
+  const store = open(cfg.dbPath);
+  const seats = new Seats(store);
+  const ledger = new Ledger(store, { seats });
+
+  // Turn commands arrive as {t, i, ...} where i is the engine's tank index
+  // (A = 0, B = 1). Translate to the game's index for that team, in case a
+  // future map orders tanks differently.
+  const gameIndex = (engineIndex) => {
+    const team = Number(engineIndex) === 0 ? 0 : 1;
+    const tank = game.state?.tanks?.find((t) => Number(t.team) === team);
+    return tank ? Number(tank.index) : Number(engineIndex);
+  };
+
+  let lastRound = null;
+  let lastFinished = false;
+
+  // A tank may only be driven while the last state frame says the game is
+  // AIMING on it. The frame that first carries a new round is still INTERLUDE,
+  // and its `turn` is the tank that fired last, not the one that shoots next:
+  // acting on it aims the wrong tank and every command is refused. So a turn is
+  // started from the game's own AIMING edge, never from the round announcement.
+  let lastAimKey = null;     // `${round}:${turn}` of the last AIMING frame
+  let restartEdge = false;   // the next start follows a finished->live edge
+  const deferred = [];       // control messages waiting for their AIMING frame
+  const AIMING_WAIT_MS = 15_000;
+
+  /** The tank the game is aiming on, or null when it is not asking for one. */
+  function aimingTurn() {
+    const state = game.state;
+    if (!state || state.phase !== 'AIMING' || state.turn == null) return null;
+    return Number(state.turn);
+  }
+
+  /** Start a turn for a team the game is actually waiting on, if it can pay. */
+  function maybeStart(team, round) {
+    if (turn.running) return false;
+    if (!seats.roster().some((r) => r.team === team)) return false;   // bots own it
+    turn.start(team);
+    log(`round ${round}: turn on team ${team}${restartEdge ? ' (match restarted)' : ''}`);
+    restartEdge = false;
+    return true;
+  }
+
+  function dropDeferred(item) {
+    const at = deferred.indexOf(item);
+    if (at >= 0) deferred.splice(at, 1);
+    if (item.timer) { clearTimeout(item.timer); item.timer = null; }
+  }
+
+  /** Hold a command until the game is aiming on its tank. */
+  function hold(item) {
+    if (item.timer) clearTimeout(item.timer);
+    item.timer = setTimeout(() => {
+      dropDeferred(item);
+      log(`control deferred: ${item.msg.t} i=${item.i} never became driveable ` +
+          `(phase=${game.state?.phase} turn=${game.state?.turn})`);
+      item.resolve(false);
+    }, AIMING_WAIT_MS);
+    if (item.timer.unref) item.timer.unref();
+    deferred.push(item);
+  }
+
+  /** Deliver one command and settle its promise from the game's ack. */
+  function deliver(item) {
+    if (item.timer) { clearTimeout(item.timer); item.timer = null; }
+    const result = game.command(item.msg);
+    const done = (ok) => {
+      // A refusal while connected means the game moved under us: hold it for
+      // the next aiming frame rather than dropping it. One retry, then log it.
+      if (ok === false && game.connected && !closing && item.tries < 1) {
+        item.tries += 1;
+        hold(item);
+        return;
+      }
+      if (ok === false) log(`control refused: ${item.msg.t} i=${item.i}`);
+      item.resolve(ok);
+    };
+    if (result && typeof result.then === 'function') result.then(done, () => done(false));
+    else done(result);
+  }
+
+  /** Send one control command now, or hold it until that tank is aiming. */
+  function sendControl(msg) {
+    if (closing) return false;
+    const i = Number(msg.i);
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    const item = { msg, i, tries: 0, resolve, timer: null };
+    if (aimingTurn() === i) deliver(item);
+    else hold(item);
+    return promise;
+  }
+
+  /** Send every held command whose tank the game is now aiming on. */
+  function flushDeferred() {
+    if (!deferred.length) return;
+    const turn = aimingTurn();
+    if (turn === null) return;
+    for (const item of deferred.slice()) {
+      if (item.i !== turn) continue;
+      dropDeferred(item);
+      deliver(item);
+    }
+  }
+
+  // Track the last parsed aim/power per viewer so the overlay reflects live inputs.
+  const viewerAim = new Map();
+  const viewerPower = new Map();
+  // Last display name written per viewer: skip redundant store writes on the
+  // event that already carries the same name.
+  const nameCache = new Map();
+
+  const menu = new ShellMenu({
+    now: Date.now,
+    random: Math.random,
+    onEvent: (name, payload) => {
+      log(`menu: ${name}${payload?.viewer ? ` viewer=${payload.viewer}` : ''}`);
+      events.emit(name, payload);
+      if (name === 'shell_selected' && payload?.key) {
+        const teamLetterSide = ledger.get(payload.viewer)?.team ?? 'A';
+        const teamNum = teamLetterSide === 'A' ? 0 : 1;
+        const targetIndex = gameIndex(teamNum);
+        game.command({ t: 'effect', kind: 'shell', i: targetIndex, key: payload.key });
+      }
+      publishOverlay();
+    },
+  });
+
+  const turn = new TurnEngine({
+    ledger,
+    seats,
+    onCommand: (_i, msg) => {
+      // aim/power/fire resolve to the game's ack. Remember the aim only when
+      // the game took it; a refused (or offline) aim is not the viewer's aim.
+      // The gate holds the command if the game is not aiming on that tank yet.
+      const result = sendControl({ ...msg, i: gameIndex(msg.i) });
+      if (msg.t === 'aim' || msg.t === 'power') {
+        const viewer = turn.controller();
+        const applied = (ok) => {
+          if (ok === false || viewer == null) return; // refused, or an idle forfeit
+          if (msg.t === 'aim') viewerAim.set(viewer, msg.a);
+          else viewerPower.set(viewer, msg.p);
+          publishOverlay();
+        };
+        if (result && typeof result.then === 'function') result.then(applied, () => {});
+        else applied(result);
+      } else if (msg.t === 'fire' && result && typeof result.then === 'function') {
+        result.then(() => publishOverlay(), () => publishOverlay());
+      } else {
+        publishOverlay();
+      }
+      return result;
+    },
+    onEvent: (name, payload) => {
+      if (name !== 'turn_tick') log(`turn: ${name}${payload?.team ? ` team=${payload.team}` : ''}`);
+      events.emit(name, payload);
+      publishOverlay();
+    },
+  });
+
+  // Likes are banked in memory and flushed once per tick (see likes.mjs).
+  const likes = new LikeBank({
+    ledger,
+    store,
+    limit: SPECIAL_ROUND_LIKES,
+    onSpecial: (at, total) => {
+      log(`special_round at ${at} likes`);
+      game.command({ t: 'effect', kind: 'special' });
+      events.emit('special_round', { at, likes: total });
+    },
+  });
+
+  // --- ledger control relay ------------------------------------------------
+  // The game server forwards seat/kick/credits/reset here because the ledger
+  // lives in this process. Every answer goes back as {t:'control_result'} and
+  // the overlay is republished at once, so the panel never waits for the tick.
+  const asTeam = (value) => {
+    if (value === undefined || value === null || value === '') return null;
+    if (typeof value === 'string') {
+      const t = value.trim().toUpperCase();
+      if (t === 'A' || t === '0') return 'A';
+      if (t === 'B' || t === '1') return 'B';
+      return null;
+    }
+    return Number(value) === 0 ? 'A' : 'B';
+  };
+
+  const asUser = (msg) => {
+    const id = msg.user ?? msg.user_id;
+    return id === undefined || id === null ? '' : String(id);
+  };
+
+  const asInt = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.trunc(n) : 0;
+  };
+
+  function applyControl(msg) {
+    const cmd = msg.cmd;
+    const user = asUser(msg);
+
+    if (cmd === 'seat') {
+      if (!user) return { ok: false, detail: { reason: 'missing user' } };
+      const team = asTeam(msg.team);
+      seats.join(user);
+      if (team) seats.move(user, team);
+      const row = ledger.get(user);
+      return { ok: true, detail: { user, team: row.team ?? null } };
+    }
+
+    if (cmd === 'kick') {
+      if (!user) return { ok: false, detail: { reason: 'missing user' } };
+      const row = store.getBalance(user);
+      if (!row) return { ok: false, detail: { reason: 'unknown user' } };
+      seats.kick(user);              // unseat only: coins stay banked
+      return { ok: true, detail: { user, coins: Number(row.coins ?? 0) } };
+    }
+
+    if (cmd === 'credits') {
+      if (!user) return { ok: false, detail: { reason: 'missing user' } };
+      const row = store.getBalance(user) ?? { coins: 0, likes: 0, seated_at: null, team: null };
+      const amount = asInt(msg.amount ?? msg.add ?? msg.coins);
+      const mode = msg.mode === 'add' || msg.mode === 'set'
+        ? msg.mode
+        : (msg.add !== undefined ? 'add' : 'set');
+      const coins = Math.max(0, mode === 'add' ? Number(row.coins ?? 0) + amount : amount);
+      store.putBalance(user, {
+        coins,
+        likes: Number(row.likes ?? 0),
+        seated_at: row.seated_at ?? null,
+        team: row.team ?? null,
+      });
+      return { ok: true, detail: { user, mode, coins } };
+    }
+
+    if (cmd === 'reset') {
+      const scope = msg.scope ?? 'ledger';
+      if (!['ledger', 'likes', 'all'].includes(scope)) {
+        return { ok: false, detail: { reason: `unknown scope ${scope}` } };
+      }
+      const wipeCoins = scope === 'ledger' || scope === 'all';
+      const wipeLikes = scope === 'likes' || scope === 'all';
+      let rows = 0;
+      for (const row of store.allBalances()) {
+        rows += 1;
+        store.putBalance(row.user_id, {
+          coins: wipeCoins ? 0 : Number(row.coins ?? 0),
+          likes: wipeLikes ? 0 : Number(row.likes ?? 0),
+          seated_at: row.seated_at ?? null,
+          team: row.team ?? null,
+        });
+      }
+      if (wipeLikes) store.setMeta('likes:total', '0');
+      return { ok: true, detail: { scope, rows } };
+    }
+
+    return { ok: false, detail: { reason: `unknown command ${cmd}` } };
+  }
+
+  function answerControl(msg) {
+    const result = applyControl(msg);
+    log(`control ${msg.cmd} #${msg.id}: ${result.ok ? 'ok' : 'failed'}`);
+    publishOverlay();                // immediate, not on the next tick
+    game.command({ t: 'control_result', id: msg.id, ok: result.ok, detail: result.detail });
+  }
+
+  const game = new GameClient({
+    url: cfg.gameUrl,
+    token: cfg.bridgeToken,
+    log,
+    onStatus: (s) => events.emit('game_status', s),
+    onText: (msg) => {
+      if (msg.t === 'control') answerControl(msg);
+      else if (msg.ok === false) log(`game refused ${msg.cmd ?? 'command'}: ${msg.reason ?? 'no reason'}`);
+    },
+    onState: (state) => {
+      events.emit('state', state);
+
+      const finishedNow = state.finished === true;
+      const wasFinished = lastFinished;
+      // A fresh match at round 1 after an operator mode switch or a game
+      // restart must restart the bridge's round state too: key on any round
+      // change (including going backwards) and on the finished -> live edge.
+      const roundChanged = state.round !== lastRound;
+      const restarted = roundChanged || (wasFinished && !finishedNow);
+
+      if (lastRound === null) {
+        lastRound = state.round;
+      } else if (restarted) {
+        lastRound = state.round;
+        if (!roundChanged) restartEdge = true;
+      }
+
+      // Start the clock only on the game's own AIMING edge. The frame that
+      // announces a new round is still INTERLUDE and its `turn` is the tank
+      // that fired last, so starting there aims the wrong tank at a phase that
+      // refuses every command.
+      if (state.phase === 'AIMING' && state.turn != null) {
+        const key = `${state.round}:${state.turn}`;
+        if (key !== lastAimKey) {
+          lastAimKey = key;
+          maybeStart(teamLetter(state.turn), state.round);
+        }
+      } else {
+        lastAimKey = null;   // re-arm when the phase leaves AIMING
+      }
+
+      flushDeferred();
+
+      if (finishedNow && !wasFinished && turn.running) turn.roundEnded();
+      lastFinished = finishedNow;
+    },
+  });
+
+  const tikbox = new TikBoxClient({
+    url: cfg.tikboxUrl,
+    streamId: cfg.streamId,
+    log,
+    onStatus: (s) => events.emit('tikbox_status', s),
+    onEvent: (ev) => onEvent(ev),
+  });
+
+  /** Build and send the live overlay data payload to the game server. */
+  let lastOverlayJson = '';
+  let closing = false; // late acks must not touch a finalized store
+  function buildOverlayPayload() {
+    const payload = {};
+
+    // 1. Viewers roster
+    const roster = seats.roster();
+    const currentController = turn.running ? turn.controller() : null;
+    payload.viewers = roster.map((r) => {
+      const followMeta = store.getMeta(`follow:${r.user_id}`);
+      const follower = followMeta != null && Number(followMeta) >= 1;
+      const bot = false; // Real viewers in store are humans; bots are handled at game level
+      return {
+        name: r.display_name || String(r.user_id),
+        id: String(r.user_id),
+        team: r.team === 'A' ? 0 : 1,
+        credits: ledger.balance(r.user_id, 'coins'),
+        follower,
+        bot,
+        up: currentController != null && String(r.user_id) === String(currentController),
+      };
+    });
+
+    // 2. Turn viewer
+    if (turn.running && currentController) {
+      const team = turn.team === 'A' ? 0 : 1;
+      const followMeta = store.getMeta(`follow:${currentController}`);
+      const follower = followMeta != null && Number(followMeta) >= 1;
+      const tv = {
+        name: store.displayName(currentController) ?? String(currentController),
+        id: String(currentController),
+        team,
+        credits: ledger.balance(currentController, 'coins'),
+        follower,
+        bot: false,
+      };
+      if (viewerAim.has(currentController)) tv.aim = viewerAim.get(currentController);
+      if (viewerPower.has(currentController)) tv.power = viewerPower.get(currentController);
+      payload.turn_viewer = tv;
+    } else {
+      payload.turn_viewer = null;
+    }
+
+    // 3. Turn deadline / seconds
+    if (turn.running && turn.deadline) {
+      payload.turn_ends_at = turn.deadline;
+      payload.turn_seconds = Math.max(0, (turn.deadline - Date.now()) / 1000);
+      // Bar length: base 30s plus Roses, capped at 60s by the turn engine.
+      payload.turn_total = turn.turnMs / 1000;
+    } else {
+      // null, not 0: the panel turns 0 into a fresh 30s countdown.
+      payload.turn_ends_at = null;
+      payload.turn_seconds = null;
+      payload.turn_total = null;
+    }
+
+    // 4. Shell menu
+    const pMenu = menu.pending();
+    if (pMenu) {
+      const gifterTeam = ledger.get(pMenu.viewer)?.team ?? 'A';
+      const seconds = Math.max(0, (pMenu.expiresAt - Date.now()) / 1000);
+      payload.shell_menu = {
+        viewer: pMenu.viewer,
+        gifter: store.displayName(pMenu.viewer) ?? String(pMenu.viewer),
+        team: gifterTeam === 'A' ? 0 : 1,
+        seconds,
+        total: Math.round(MENU_MS / 1000),
+        page: pMenu.page + 1,
+        shells: (pMenu.numbers || []).map((x) => ({
+          n: x.n,
+          key: x.key,
+          name: SHELL_NAMES[x.key] ?? x.key.toUpperCase(),
+        })),
+      };
+    } else {
+      payload.shell_menu = null;
+    }
+
+    return payload;
+  }
+
+  function publishOverlay() {
+    if (closing) return;
+    const data = buildOverlayPayload();
+    const str = JSON.stringify(data);
+    if (str === lastOverlayJson) return;
+    lastOverlayJson = str;
+    events.emit('overlay', data);
+    game.command({ t: 'overlay', data });
+  }
+
+  /**
+   * After a gift: start a turn if none is running and the game is aiming on a
+   * team that can pay. Never start a team the game is not waiting on: its
+   * commands would be refused and the viewer's clock would run for nothing.
+   */
+  function ensureTurn(preferred) {
+    if (turn.running) return;
+    const current = aimingTurn() !== null ? teamLetter(game.state.turn) : null;
+    if (current === null || (preferred != null && preferred !== current)) return;
+    maybeStart(current, game.state.round);
+  }
+
+  /**
+   * Remember the viewer's display name (falling back to username) the first
+   * time they are seen, and refresh it when it changes. Every normalised event
+   * carries it, so one hook here covers gifts, chat, likes and follows.
+   */
+  function noteName(ev) {
+    if (!ev.userId) return;
+    const id = String(ev.userId);
+    const name = ev.displayName || ev.username;
+    if (!name || nameCache.get(id) === name) return;
+    nameCache.set(id, name);
+    store.putName(id, name);
+  }
+
+  /** Store the follow badge; 0/unknown is not stored (unknown is not "no"). */  function noteFollow(ev) {
+    if (!ev.userId || !(ev.followRole >= 1)) return;
+    store.setMeta(`follow:${ev.userId}`, String(ev.followRole));
+    events.emit('follow', { userId: ev.userId, followRole: ev.followRole });
+  }
+
+  function onGift(ev) {
+    if (!ev.userId) return;
+    const res = ledger.applyGift({
+      id: ev.eventId,
+      user_id: ev.userId,
+      gift_id: ev.giftId,
+      coins: ev.coins,
+    });
+    if (res.status === 'duplicate') return;
+
+    log(
+      `gift ${ev.giftName ?? ev.giftId} x${ev.repeat} from ${ev.displayName ?? ev.userId}` +
+        ` -> ${res.added} turn(s), ${res.coins} banked, team ${res.team}${res.seated ? ' (new)' : ''}`
+    );
+    events.emit('gift', { ev, res });
+    noteFollow(ev);
+    ensureTurn(res.team);
+
+    // Shell Menu for 90..199 coin gifts
+    const coins = Number(ev.coins ?? 0);
+    if (coins >= 90 && coins <= 199) {
+      menu.open(ev.userId);
+    }
+    publishOverlay();
+  }
+
+  function onChat(ev) {
+    if (!ev.text) return;
+    noteFollow(ev);
+
+    // Shell Menu chat routing (0 to page, 1..9 to select)
+    if (/^[0-9]$/.test(ev.text.trim())) {
+      const digit = Number(ev.text.trim());
+      if (menu.choose(ev.userId, digit) != null) {
+        return;
+      }
+    }
+
+    if (String(ev.userId) !== String(turn.controller())) return;
+
+    // Aim/power are remembered inside onCommand only once the game acks them.
+    turn.feed(ev.userId, ev.text);
+  }
+
+  function onLike(ev) {
+    if (!ev.userId) return;
+    noteFollow(ev);
+    // No I/O and no overlay here: the ticker flushes the bank and publishes.
+    likes.add(ev.userId, ev.likeCount);
+  }
+
+  function onEvent(ev) {
+    events.emit('event', ev);
+    noteName(ev);
+    switch (ev.kind) {
+      case 'gift':
+        onGift(ev);
+        break;
+      case 'chat':
+        onChat(ev);
+        break;
+      case 'like':
+        onLike(ev);
+        break;
+      case 'follow':
+        noteFollow(ev);
+        break;
+      default:
+        break;
+    }
+  }
+
+  let ticker = null;
+
+  async function start() {
+    ticker = setInterval(() => {
+      turn.tick();
+      menu.tick();
+      likes.flush();
+      publishOverlay();
+    }, TICK_MS);
+    await Promise.all([tikbox.start(), game.start()]);
+    publishOverlay();
+    return bridge;
+  }
+
+  function close() {
+    closing = true;
+    for (const item of deferred.splice(0)) {
+      if (item.timer) clearTimeout(item.timer);
+      item.resolve(false);
+    }
+    if (ticker) {
+      clearInterval(ticker);
+      ticker = null;
+    }
+    turn.running = false;
+    tikbox.close();
+    game.close();
+    try {
+      store.close();
+    } finally {
+      events.emit('close');
+    }
+  }
+
+  const bridge = {
+    cfg,
+    store,
+    seats,
+    ledger,
+    turn,
+    menu,
+    likes,
+    game,
+    tikbox,
+    events,
+    overlayPayload: buildOverlayPayload,
+    start,
+    close,
+  };
+
+  return bridge;
+}
+
+// Run directly: a single bridge process with env config and signal shutdown.
+const isMain = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
+
+if (isMain) {
+  const bridge = createBridge();
+  console.log(`[bridge] tikbox: ${bridge.cfg.tikboxUrl} (stream ${bridge.cfg.streamId})`);
+  console.log(`[bridge] game:   ${bridge.cfg.gameUrl}`);
+  console.log(`[bridge] db:     ${bridge.cfg.dbPath}`);
+  console.log(`[bridge] auth:   ${bridge.cfg.bridgeToken ? 'bridge token set' : 'no bridge token (open socket)'}`);
+
+  bridge.start().catch((err) => {
+    console.error('[bridge] failed to start:', err);
+    process.exit(1);
+  });
+
+  const shutdown = () => {
+    console.log('\n[bridge] shutting down');
+    bridge.close();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}

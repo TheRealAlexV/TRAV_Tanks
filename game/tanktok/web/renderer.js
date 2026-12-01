@@ -1,0 +1,268 @@
+'use strict';
+/*
+ * tanktok panel renderer: a character-cell grid painted on a canvas with
+ * square pixels. Ported from CanvasTerm (terminaltanks-site play.html,
+ * lines 1264-1617), trimmed to the parts the game uses: half-block and
+ * shape glyphs, no ANSI, no font loading, no external assets.
+ *
+ * Grid is pinned: 120 cols x 33 rows, 6x12 px cells, a 720x396 canvas
+ * letterboxed inside the 720x405 browser source on an opaque black page.
+ */
+(() => {
+  const COLS = 120, ROWS = 33;
+  const CW = 6, CHH = 12;
+  const W = COLS * CW, H = ROWS * CHH;          // 720 x 396
+  const FONT = '10px monospace';
+  const T = 1;                                  // line thickness at 6px cells
+  const BLACK = 0x000000;
+
+  const canvas = document.getElementById('panel');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.imageSmoothingEnabled = false;
+
+  const cellCount = COLS * ROWS;
+  let cp = new Uint32Array(cellCount).fill(32);
+  let fg = new Uint32Array(cellCount).fill(0);
+  let bg = new Uint32Array(cellCount).fill(BLACK);
+  let dirty = new Uint8Array(cellCount).fill(0);
+  let anyDirty = false;
+  let raf = 0;
+
+  const css = new Map();
+  function colour(n) {
+    let v = css.get(n);
+    if (v === undefined) {
+      if (css.size > 8000) css.clear();
+      v = '#' + (n | 0x1000000).toString(16).slice(1);
+      css.set(n, v);
+    }
+    return v;
+  }
+  function mix(a, b, t) {
+    const r = (((a >> 16) & 255) * (1 - t) + ((b >> 16) & 255) * t) | 0;
+    const g = (((a >> 8) & 255) * (1 - t) + ((b >> 8) & 255) * t) | 0;
+    const bl = ((a & 255) * (1 - t) + (b & 255) * t) | 0;
+    return (r << 16) | (g << 8) | bl;
+  }
+
+  // ---- wire decoding ---------------------------------------------------
+  // 0x01 full: u8 cols, u8 rows, then 14-byte records.
+  // 0x02 delta: 14-byte records from byte 1.
+  // 0x03 state: UTF-8 JSON; the panel does not draw it.
+  function applyRecords(dv, start, end) {
+    const first = start;
+    for (let p = first; p + 14 <= end; p += 14) {
+      const x = dv.getUint16(p, true);
+      const y = dv.getUint16(p + 2, true);
+      if (x >= COLS || y >= ROWS) continue;
+      const k = y * COLS + x;
+      cp[k] = dv.getUint32(p + 4, true);
+      fg[k] = (dv.getUint8(p + 8) << 16) | (dv.getUint8(p + 9) << 8) | dv.getUint8(p + 10);
+      bg[k] = (dv.getUint8(p + 11) << 16) | (dv.getUint8(p + 12) << 8) | dv.getUint8(p + 13);
+      dirty[k] = 1;
+    }
+    anyDirty = true;
+  }
+
+  function onMessage(ev) {
+    if (!(ev.data instanceof ArrayBuffer)) return;
+    const dv = new DataView(ev.data);
+    if (dv.byteLength < 1) return;
+    const type = dv.getUint8(0);
+    if (type === 0x01) {
+      if (dv.byteLength < 3) return;
+      const cols = dv.getUint8(1), rows = dv.getUint8(2);
+      if (cols !== COLS || rows !== ROWS) {
+        console.warn('tanktok: frame ' + cols + 'x' + rows + ', expected ' + COLS + 'x' + ROWS);
+        return;
+      }
+      // Full repaint: every cell is in the record list, and the background is
+      // wiped first so nothing from a previous frame survives.
+      ctx.fillStyle = colour(BLACK);
+      ctx.fillRect(0, 0, W, H);
+      cp.fill(32); fg.fill(0); bg.fill(BLACK);
+      applyRecords(dv, 3, dv.byteLength);
+    } else if (type === 0x02) {
+      applyRecords(dv, 1, dv.byteLength);
+    }
+    schedule();
+  }
+
+  // ---- painting --------------------------------------------------------
+  function schedule() {
+    if (!raf) raf = requestAnimationFrame(draw);
+  }
+
+  function draw() {
+    raf = 0;
+    if (!anyDirty) return;
+    for (let k = 0; k < cellCount; k++) {
+      if (dirty[k]) { dirty[k] = 0; paint(k); }
+    }
+    anyDirty = false;
+  }
+
+  function paint(k) {
+    const x = (k % COLS) * CW;
+    const y = ((k / COLS) | 0) * CHH;
+    const c = cp[k], f = fg[k], b = bg[k];
+    ctx.fillStyle = colour(b);
+    ctx.fillRect(x, y, CW, CHH);
+    if (c === 32 || c === 0) return;
+    if (c === 0x2580) { ctx.fillStyle = colour(f); ctx.fillRect(x, y, CW, CHH >> 1); return; }
+    if (c >= 0x2580 && c <= 0x259f) { block(c, x, y, f, b); return; }
+    const box = BOX[c];
+    if (box !== undefined) { boxGlyph(box, x, y, f); return; }
+    if (shape(c, x, y, f)) return;
+    ctx.fillStyle = colour(f);
+    ctx.font = FONT;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillText(String.fromCodePoint(c), x + CW / 2, y + CHH * 0.76);
+  }
+
+  function block(c, x, y, f, b) {
+    ctx.fillStyle = colour(f);
+    if (c === 0x2588) ctx.fillRect(x, y, CW, CHH);
+    else if (c === 0x2584) ctx.fillRect(x, y + (CHH >> 1), CW, CHH >> 1);
+    else if (c >= 0x2581 && c <= 0x2587) { const h = Math.round(CHH * (c - 0x2580) / 8); ctx.fillRect(x, y + CHH - h, CW, h); }
+    else if (c >= 0x2589 && c <= 0x258f) ctx.fillRect(x, y, Math.max(1, Math.round(CW * (0x2590 - c) / 8)), CHH);
+    else if (c === 0x2590) ctx.fillRect(x + (CW >> 1), y, CW - (CW >> 1), CHH);
+    else if (c === 0x2594) ctx.fillRect(x, y, CW, Math.max(1, CHH >> 3));
+    else if (c === 0x2595) ctx.fillRect(x + CW - Math.max(1, CW >> 3), y, Math.max(1, CW >> 3), CHH);
+    else if (c >= 0x2591 && c <= 0x2593) { ctx.fillStyle = colour(mix(b, f, (c - 0x2590) * 0.25)); ctx.fillRect(x, y, CW, CHH); }
+    else if (c >= 0x2596 && c <= 0x259f) {
+      const q = QUAD[c - 0x2596], hw = CW >> 1, hh = CHH >> 1;
+      if (q & 1) ctx.fillRect(x, y, hw, hh);
+      if (q & 2) ctx.fillRect(x + hw, y, CW - hw, hh);
+      if (q & 4) ctx.fillRect(x, y + hh, hw, CHH - hh);
+      if (q & 8) ctx.fillRect(x + hw, y + hh, CW - hw, CHH - hh);
+    }
+  }
+
+  function boxGlyph(spec, x, y, f) {
+    ctx.fillStyle = colour(f);
+    if (spec === 'X') {
+      ctx.strokeStyle = colour(f);
+      ctx.lineWidth = T;
+      ctx.beginPath();
+      ctx.moveTo(x + 1, y + 1); ctx.lineTo(x + CW - 1, y + CHH - 1);
+      ctx.moveTo(x + CW - 1, y + 1); ctx.lineTo(x + 1, y + CHH - 1);
+      ctx.stroke();
+      return;
+    }
+    const cx = x + (CW >> 1), cy = y + (CHH >> 1);
+    const [l, r, u, d] = spec;
+    const seg = (dir, w) => {
+      if (!w) return;
+      const th = w === 2 ? Math.max(2, T * 2) : T;
+      const offs = w === 3 ? [-T, T] : [0];
+      for (const o of offs) {
+        if (dir === 'l') ctx.fillRect(x, cy - (th >> 1) + o, cx - x + (th >> 1) + 1, th);
+        else if (dir === 'r') ctx.fillRect(cx - (th >> 1), cy - (th >> 1) + o, x + CW - cx + (th >> 1), th);
+        else if (dir === 'u') ctx.fillRect(cx - (th >> 1) + o, y, th, cy - y + (th >> 1) + 1);
+        else ctx.fillRect(cx - (th >> 1) + o, cy - (th >> 1), th, y + CHH - cy + (th >> 1));
+      }
+    };
+    seg('l', l); seg('r', r); seg('u', u); seg('d', d);
+  }
+
+  function shape(c, x, y, f) {
+    const cx = x + CW / 2, cy = y + CHH / 2, r = CW * 0.42;
+    ctx.fillStyle = colour(f);
+    ctx.strokeStyle = colour(f);
+    ctx.lineWidth = Math.max(1, T);
+    const poly = (pts, fill = true) => {
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => (i ? ctx.lineTo(px, py) : ctx.moveTo(px, py)));
+      ctx.closePath();
+      fill ? ctx.fill() : ctx.stroke();
+    };
+    switch (c) {
+      case 0x25cf: ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.2832); ctx.fill(); return true;
+      case 0x25cb: ctx.beginPath(); ctx.arc(cx, cy, r - T / 2, 0, 6.2832); ctx.stroke(); return true;
+      case 0x00b7: case 0x2022: ctx.beginPath(); ctx.arc(cx, cy, Math.max(1, CW * 0.14), 0, 6.2832); ctx.fill(); return true;
+      case 0x25c6: poly([[cx, cy - r * 1.35], [cx + r, cy], [cx, cy + r * 1.35], [cx - r, cy]]); return true;
+      case 0x25b2: poly([[cx, cy - r * 0.9], [cx + r, cy + r * 0.8], [cx - r, cy + r * 0.8]]); return true;
+      case 0x25bc: poly([[cx, cy + r * 0.9], [cx + r, cy - r * 0.8], [cx - r, cy - r * 0.8]]); return true;
+      case 0x25b6: case 0x25ba: poly([[cx + r, cy], [cx - r * 0.8, cy - r * 1.05], [cx - r * 0.8, cy + r * 1.05]]); return true;
+      case 0x25c0: case 0x25c4: poly([[cx - r, cy], [cx + r * 0.8, cy - r * 1.05], [cx + r * 0.8, cy + r * 1.05]]); return true;
+      case 0x2665: case 0x2661: {
+        const s = CW * 0.9, hx = cx, hy = cy - s * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(hx, hy + s * 0.34);
+        ctx.bezierCurveTo(hx - s * 0.62, hy - s * 0.12, hx - s * 0.36, hy - s * 0.62, hx, hy - s * 0.18);
+        ctx.bezierCurveTo(hx + s * 0.36, hy - s * 0.62, hx + s * 0.62, hy - s * 0.12, hx, hy + s * 0.34);
+        ctx.translate(0, s * 0.62);
+        c === 0x2665 ? ctx.fill() : ctx.stroke();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        return true;
+      }
+      case 0x2713:
+        ctx.lineWidth = Math.max(1.5, T * 1.4);
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.8, cy); ctx.lineTo(cx - r * 0.2, cy + r * 0.7); ctx.lineTo(cx + r * 0.9, cy - r * 0.8);
+        ctx.stroke();
+        return true;
+      case 0x2605: {
+        const pts = [];
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r * 1.1;
+          pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr * 1.05]);
+        }
+        poly(pts);
+        return true;
+      }
+      case 0x2014: case 0x2013:
+        ctx.fillRect(x, cy - (T >> 1), CW, Math.max(1, T));
+        return true;
+    }
+    return false;
+  }
+
+  const QUAD = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14];
+  const BOX = (() => {
+    const t = {};
+    const L = (l, r, u, d) => [l, r, u, d];
+    t[0x2500] = L(1, 1, 0, 0); t[0x254c] = L(1, 1, 0, 0); t[0x2501] = L(2, 2, 0, 0);
+    t[0x2502] = L(0, 0, 1, 1); t[0x2503] = L(0, 0, 2, 2);
+    t[0x250c] = L(0, 1, 0, 1); t[0x2510] = L(1, 0, 0, 1); t[0x2514] = L(0, 1, 1, 0); t[0x2518] = L(1, 0, 1, 0);
+    t[0x251c] = L(0, 1, 1, 1); t[0x2524] = L(1, 0, 1, 1); t[0x252c] = L(1, 1, 0, 1); t[0x2534] = L(1, 1, 1, 0); t[0x253c] = L(1, 1, 1, 1);
+    t[0x250f] = L(0, 2, 0, 2); t[0x2513] = L(2, 0, 0, 2); t[0x2517] = L(0, 2, 2, 0); t[0x251b] = L(2, 0, 2, 0);
+    t[0x2550] = L(3, 3, 0, 0); t[0x2551] = L(0, 0, 3, 3); t[0x2554] = L(0, 3, 0, 3); t[0x2557] = L(3, 0, 0, 3);
+    t[0x255a] = L(0, 3, 3, 0); t[0x255d] = L(3, 0, 3, 0);
+    t[0x2560] = L(0, 3, 3, 3); t[0x2563] = L(3, 0, 3, 3); t[0x2566] = L(3, 3, 0, 3); t[0x2569] = L(3, 3, 3, 0); t[0x256c] = L(3, 3, 3, 3);
+    t[0x256d] = L(0, 1, 0, 1); t[0x256e] = L(1, 0, 0, 1); t[0x2570] = L(0, 1, 1, 0); t[0x256f] = L(1, 0, 1, 0); t[0x2573] = 'X';
+    return t;
+  })();
+
+  // ---- connection ------------------------------------------------------
+  // Full repaint on every connect: OBS reloads the browser source when a scene
+  // activates, and the server answers every connection with a 0x01 snapshot.
+  // While retrying, the canvas keeps the last painted frame (never blanked).
+  let backoff = 250;
+  function connect() {
+    const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(scheme + '//' + location.host + '/game');
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      backoff = 250;
+      try { ws.send(JSON.stringify({ t: 'state' })); } catch (e) { /* ignore */ }
+    };
+    ws.onmessage = onMessage;
+    ws.onclose = () => {
+      const wait = backoff;
+      backoff = Math.min(backoff * 2, 4000);
+      setTimeout(connect, wait);
+    };
+    ws.onerror = () => { try { ws.close(); } catch (e) { /* ignore */ } };
+  }
+
+  // Paint the opaque background immediately so the first composited frame is
+  // black, not transparent.
+  ctx.fillStyle = colour(BLACK);
+  ctx.fillRect(0, 0, W, H);
+  connect();
+})();

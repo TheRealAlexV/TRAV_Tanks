@@ -1,0 +1,35 @@
+// Turn-economy constants. One place; nothing below reads a magic number.
+
+/** Banked turns/credits a viewer may hold. Applies to the banked balance only. */
+export const CAP = 10;
+
+/** TikTok gift id for "Heart Me" (1 coin, worth +2 turns instead of the 3-coin rate). */
+export const HEART_ME_GIFT_ID = 7934;
+
+/** Turns granted by Heart Me. */
+export const HEART_ME_TURNS = 2;
+
+/** Coins per turn for any gift after the seating gift. */
+export const COINS_PER_TURN = 3;
+
+/** Turns granted by the first gift that seats a viewer. */
+export const SEAT_TURNS = 1;
+
+/** Bounded LRU of seen gift event ids (idempotency). */
+export const DEDUPE_LRU_SIZE = 2000;
+
+/** The two currencies kept side by side per viewer. */
+export const CURRENCIES = { coins: 'coins', likes: 'likes' };
+
+/** Default store file used by the bridge process. */
+export const DEFAULT_DB_PATH = new URL('../data/tanktok.db', import.meta.url).pathname;
+
+/** Teams, in seat-balancing order. */
+export const TEAMS = ['A', 'B'];
+
+/** Which side a tie seats first, before the alternation starts. */
+export const FIRST_TIE_SIDE = 'A';
+
+/** Free For All: one like seats and one like buys a turn. */
+export const FFA_SEAT_COST = 1;
+export const FFA_TURN_COST = 1;

@@ -1,0 +1,1111 @@
+"""Single-threaded RFC6455 WebSocket panel server for tanktok.
+
+One ``selectors`` loop, non-blocking sockets, stdlib only.  The select timeout
+is the pacer: the game is stepped at 30 Hz from ``time.monotonic()``, never
+slept.  Cells come from ``Arena.io.frames`` (``ControlIO.present``), state from
+``Arena.state()``.  No threads, no asyncio.
+
+Routes:
+
+    GET /            index.html
+    GET /game        index.html (WebSocket upgrade here)
+    GET /control     control.html, the operator console
+    GET /renderer.js renderer.js'
+
+Operator auth: a socket is an operator when it presents the configured token,
+either as ``?op=<token>`` on the upgrade or as ``{"t":"auth","token":...}`` as
+its first frame.  Peer address is irrelevant, because behind nginx every peer is
+the gateway.  With no token configured the server falls back to loopback-only,
+which keeps local development working and nothing more.
+
+Roles: every socket starts as ``viewer`` (read-only).  ``aim``/``power``/``fire``
+are accepted from ``operator`` and from the ``bridge`` socket, which presents
+``TANKTOK_BRIDGE_TOKEN`` in ``{"t":"auth","role":"bridge","token":...}``.  Ledger
+commands (``seat``/``kick``/``credits``/``reset``) are relayed to that bridge as
+``{"t":"control","id":n,...}`` and answered with ``{"t":"control_result",...}``.
+With no bridge token configured the server keeps its old open behaviour and says
+so once at startup.
+
+Each client gets a full 0x01 snapshot built from the live screen at the moment
+it connects, then deltas from that point on.  Slow clients are buffered up to
+``MAX_OUTBOUND`` and dropped once over it (logged once).
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import random
+import selectors
+import socket
+import struct
+import sys
+import time
+from pathlib import Path
+from urllib.parse import unquote
+
+from . import bots, effects, operator as opauth, protocol
+from .arena import Arena
+
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+DT = 1.0 / 30.0
+STATE_INTERVAL = 1.0 / 4.0
+# A finished match goes back on air by itself after this long (no dead air).
+RESTART_DELAY = 8.0
+# Overlay keys nobody refreshes are stale and must stop painting the screen.
+OVERLAY_TTL = 5.0
+MAX_INBOUND = 1 << 20
+MAX_OUTBOUND = 1 << 20
+HEADER_LIMIT = 64 * 1024
+
+WEB_ROOT = Path(__file__).resolve().parent / "web"
+STATIC = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/game": "index.html",
+    "/renderer.js": "renderer.js",
+    "/turn": "turn.html",
+    "/roster": "roster.html",
+    "/shells": "shells.html",
+    "/rules": "rules.html",
+    "/overlay.css": "overlay.css",
+    "/overlay.js": "overlay.js",
+    "/control": "control.html",
+    "/control.html": "control.html",
+}
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+}
+REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 404: "Not Found"}
+
+# Socket roles.  A socket starts as a ``viewer``: it can read the grid and the
+# state, nothing else.  ``operator`` is the console (token in ``operator.py``).
+# ``bridge`` is the Node process that owns the credits ledger; it presents
+# ``TANKTOK_BRIDGE_TOKEN`` as its first frame and is the only other socket that
+# may drive the tank.  Without a bridge token configured the roles collapse to
+# today's behaviour (anyone may aim/power/fire), which is why the server logs a
+# loud line at startup.
+ROLE_VIEWER = "viewer"
+ROLE_BRIDGE = "bridge"
+ROLE_OPERATOR = "operator"
+
+# Ledger commands travel over the socket to the bridge, which owns the ledger.
+CONTROL_COMMANDS = frozenset({"seat", "kick", "credits", "reset"})
+CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
+
+# Operator commands change the game.  Authorisation is by token (see
+# ``operator.py``), never by peer address: through the nginx proxy every peer is
+# the CT gateway, so an address check would refuse the panel and cannot tell a
+# LAN viewer from the operator.  Ordinary viewers may only aim, power and fire
+# the tank whose turn it is, and only while no operator has taken it over.
+OPERATOR_COMMANDS = frozenset({
+    "pause", "resume", "takeover", "release", "inject", "mode",
+    "seat", "kick", "credits", "reset", "effect", "overlay",
+})
+LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
+REFUSE_LOG_INTERVAL = 5.0     # seconds between log lines for the same refusal
+CONTROL_REFUSE_LOG_INTERVAL = 1.0   # seconds between refusal lines for one tank
+
+
+def _is_loopback(addr) -> bool:
+    """True for a peer connected from this machine (IPv4 or IPv6 loopback)."""
+    try:
+        host = addr[0]
+    except (TypeError, IndexError, KeyError):
+        return False
+    return str(host) in LOOPBACK_ADDRS
+
+
+def _clean_token(value) -> str | None:
+    """An empty token is no token; whitespace is never part of a secret."""
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _query_token(query: str) -> str | None:
+    """The ``?op=<token>`` credential, if present.  Never logged."""
+    for part in query.split("&"):
+        name, sep, value = part.partition("=")
+        if sep and name == "op":
+            return unquote(value)
+    return None
+
+
+def _frame(opcode: int, payload: bytes) -> bytes:
+    """One unmasked, final WebSocket frame (server -> client)."""
+    n = len(payload)
+    head = bytearray([0x80 | opcode])
+    if n < 126:
+        head.append(n)
+    elif n < 65536:
+        head.append(126)
+        head += struct.pack(">H", n)
+    else:
+        head.append(127)
+        head += struct.pack(">Q", n)
+    return bytes(head) + payload
+
+
+class Client:
+    __slots__ = (
+        "sock", "addr", "rbuf", "outbuf", "ws", "ready", "needs_full",
+        "close_after", "closed", "frag", "frag_op", "write_reg", "operator",
+        "role",
+    )
+
+    def __init__(self, sock: socket.socket, addr) -> None:
+        self.sock = sock
+        self.addr = addr
+        self.rbuf = bytearray()
+        self.outbuf = bytearray()
+        self.ws = False          # upgraded to WebSocket
+        self.ready = False       # may receive cell frames
+        self.needs_full = True
+        self.close_after = False
+        self.closed = False
+        self.frag = None         # partial text/continuation message
+        self.frag_op = None
+        self.write_reg = False
+        self.operator = False     # authenticated with the operator token
+        self.role = ROLE_VIEWER   # viewer | bridge | operator (see _set_role)
+
+
+class Server:
+    def __init__(self, arena: Arena, host: str = "127.0.0.1", port: int = 8090,
+                 mode: str = "two", log=print, token: str | None = None,
+                 bridge_token: str | None = None) -> None:
+        self.arena = arena
+        self.host = host
+        self.port = int(port)
+        self.mode = mode
+        self.log = log
+        # Resolve the tokens once, at startup: argv, env, then the file.
+        self.token = opauth.load_token() if token is None else _clean_token(token)
+        self.bridge_token = (opauth.load_bridge_token() if bridge_token is None
+                             else _clean_token(bridge_token))
+        # Belt and braces: whatever a caller logs, neither token reaches it.
+        self.log = (lambda text, _out=log: _out(opauth.scrub(
+            opauth.scrub(str(text), self.token), self.bridge_token)))
+        self.paused = False
+        self.takeover: int | None = None   # tank index the operator drives directly
+        self.bridge: Client | None = None  # the authenticated bridge socket
+        self._control_seq = 0
+        self._pending: dict[int, dict] = {}
+        self.clients: list[Client] = []
+        self.selector = selectors.DefaultSelector()
+        self.running = False
+        self.listener: socket.socket | None = None
+        self._last_state_json: str | None = None
+        self._last_state_at = 0.0
+        # Overlay: keys the bridge published with {"t":"overlay"}. Merged into every
+        # 0x03 state so the overlays read one frame, never a second channel.
+        self.overlay: dict = {}
+        self._refused_at: dict[str, float] = {}
+        self._control_refused_at: dict[int, float] = {}
+        self.rng = random.Random()
+        # Overlay freshness: ``_overlay_at`` is the server clock at the last publish.
+        self._overlay_at = 0.0
+        self.clock = time.monotonic()     # the clock the loop (or a test) drives
+        # Bots: one driver per tank index, and whether it currently holds the seat.
+        self._bots: list = []
+        self._bot_attached: list[bool] = []
+        self._bot_turn: int | None = None
+        self._finished_at: float | None = None
+
+    # ``paused`` lives on the Arena so every state frame carries it (B5).
+    @property
+    def paused(self) -> bool:
+        return self.arena.paused
+
+    @paused.setter
+    def paused(self, value: bool) -> None:
+        self.arena.paused = bool(value)
+
+    # -- lifetime ---------------------------------------------------------
+    def serve_forever(self) -> None:
+        self._start_match(self.mode)
+        self.arena.step(1)  # the first flush is a full frame; also builds screen.back
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind((self.host, self.port))
+        except OSError:
+            listener.close()
+            raise
+        listener.listen(16)
+        listener.setblocking(False)
+        self.listener = listener
+        self.port = listener.getsockname()[1]
+        self.selector.register(listener, selectors.EVENT_READ, None)
+        self.running = True
+
+        self.log(f"tanktok M2 panel: http://{self.host}:{self.port}/game")
+        self.log(f"  websocket:   ws://{self.host}:{self.port}/game")
+        self.log(f"  static:      http://{self.host}:{self.port}/")
+        if self.token:
+            self.log("operator: token auth enabled")
+        else:
+            self.log("operator: disabled (no token)")
+        if self.bridge_token:
+            self.log("bridge: token auth enabled")
+        else:
+            self.log("bridge: token auth disabled (dangerous)")
+
+        next_step = time.monotonic()
+        try:
+            while self.running:
+                self.clock = time.monotonic()
+                timeout = max(0.0, next_step - self.clock)
+                for key, mask in self.selector.select(timeout):
+                    if key.data is None:
+                        self._accept(listener)
+                    else:
+                        self._service(key.data, mask)
+
+                now = time.monotonic()
+                self.clock = now
+                while not self.paused and now >= next_step:
+                    self.arena.step(1)
+                    effects.restore_if_spent(self.arena)
+                    self._drain_frames()
+                    self._bot_runtime(now)      # after the step, on the same clock
+                    self._watch_match(now)
+                    next_step += DT
+                    if now - next_step > 0.5:      # fell far behind: skip, do not burst
+                        next_step = now + DT
+                        break
+                    now = time.monotonic()
+                if self.paused:
+                    # Do not replay the skipped frames on resume; the clock restarts
+                    # from now.  State keeps flowing at 4 Hz so the panel is alive.
+                    next_step = time.monotonic() + DT
+
+                self._push_state(now)
+                self._expire_pending(now)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.shutdown()
+
+    def shutdown(self) -> None:
+        self.running = False
+        for client in list(self.clients):
+            self._drop(client, "server shutdown", quiet=True)
+        if self.listener is not None:
+            try:
+                self.selector.unregister(self.listener)
+            except (KeyError, ValueError):
+                pass
+            try:
+                self.listener.close()
+            except OSError:
+                pass
+            self.listener = None
+        try:
+            self.selector.close()
+        except OSError:
+            pass
+
+    # -- the game -> panels seam -----------------------------------------
+    def _drain_frames(self) -> None:
+        for cols, rows, full, payload in self.arena.io.drain():
+            if full:
+                msg = protocol.encode_full(cols, rows, payload)
+                for client in list(self.clients):
+                    if client.ready and client.ws:
+                        self._send_binary(client, msg)
+            elif payload:
+                msg = protocol.encode_delta(payload)
+                for client in list(self.clients):
+                    if client.ready and client.ws:
+                        self._send_binary(client, msg)
+
+    def _snapshot(self, client: Client) -> None:
+        """Send the live grid as 0x01 so a new client starts from a real frame."""
+        cols, rows = self.arena.io.size()
+        try:
+            records = protocol.pack_cells(self.arena.app.screen.back)
+            msg = protocol.encode_full(cols, rows, records)
+        except (ValueError, IndexError) as exc:     # screen not built yet
+            self.log(f"snapshot deferred: {exc}")
+            client.needs_full = True
+            return
+        client.needs_full = False
+        self._send_binary(client, msg)
+
+    # -- match lifecycle, bots and stale overlay data ----------------------
+    def _start_match(self, mode: str) -> None:
+        """Enter a fresh match and seat a bot wherever nobody has a controller."""
+        self.mode = mode
+        self.arena.start(mode)
+        # ``start`` stages its scene behind a fade; land it now, while this thread
+        # owns the arena, so ``battle`` is the new scene and not the old one.
+        transition = getattr(self.arena.app, "transition", None)
+        scene = getattr(transition, "scene", None)
+        if scene is not None:
+            self.arena.app.transition = None
+            try:
+                self.arena.app._swap(scene)
+            except Exception as exc:
+                self.log(f"mode switch: scene swap failed: {exc}")
+        if self.arena.app.stack:
+            self.arena.battle = self.arena.app.stack[-1]
+        self._last_state_json = None
+        self._finished_at = None
+        self._attach_bots()
+
+    def _attach_bots(self) -> None:
+        """Two Teams has no local tanks, so every seat needs a driver (B2).
+
+        Single Team keeps the game's own AI on the enemy tank (``modes.py`` builds it
+        that way), so no bot is seated there on purpose.
+        """
+        self._bots = []
+        self._bot_turn = None
+        if self.mode != "two":
+            self._bot_attached = []
+            return
+        self._bots = [bots.BotDriver(self.arena, index, bots.BotConfig(seed=0))
+                      for index in (0, 1)]
+        # A seat an operator is holding stays empty: a bot must never fight a human.
+        self._bot_attached = [self.takeover != index for index in (0, 1)]
+
+    def _human_drive(self, index: int | None) -> None:
+        """A viewer took this tank's seat for the rest of the turn: bench its bot."""
+        if index is None or not 0 <= index < len(self._bots):
+            return
+        if self._bot_attached[index]:
+            self._bot_attached[index] = False
+            self.log(f"bot: tank {index} detached (human took the seat)")
+
+    def _bot_runtime(self, now: float) -> None:
+        """Step every attached bot once, and hand a seat back when its turn ends."""
+        if not self._bots:
+            return
+        try:
+            state = self.arena.state()
+        except Exception:
+            return
+        turn = state.get("turn") if state.get("phase") == "AIMING" else None
+        if turn != self._bot_turn:
+            ended, self._bot_turn = self._bot_turn, turn
+            if ended is not None and ended < len(self._bots) \
+                    and not self._bot_attached[ended] and self.takeover != ended:
+                self._bot_attached[ended] = True
+                self.log(f"bot: tank {ended} re-attached (turn over)")
+        for index, driver in enumerate(self._bots):
+            if self._bot_attached[index]:
+                try:
+                    driver.tick(now)
+                except RuntimeError:
+                    pass        # the turn moved under us; the next step re-reads state
+
+    def _watch_match(self, now: float) -> None:
+        """Restart a finished match after a short beat, so the stream never idles (S4)."""
+        try:
+            finished = bool(self.arena.state().get("finished"))
+        except Exception:
+            return
+        if not finished:
+            self._finished_at = None
+            return
+        if self._finished_at is None:
+            self._finished_at = now
+        elif not self.paused and now - self._finished_at >= RESTART_DELAY:
+            self.log("match: restarting after finished")
+            self._start_match(self.mode)
+
+    def _expire_overlay(self, now: float) -> None:
+        """Drop overlay keys the bridge stopped refreshing, logging it exactly once (S6)."""
+        if self.overlay and now - self._overlay_at >= OVERLAY_TTL:
+            self.overlay.clear()
+            self.log(f"overlay: cleared after {OVERLAY_TTL:.0f}s of silence")
+
+    def state_payload(self, now: float | None = None) -> dict:
+        """One state frame: the arena's view, the bridge overlay, and server truth."""
+        if now is None:
+            now = self.clock
+        self._expire_overlay(now)
+        state = self.arena.state()
+        if self.overlay:
+            state.update(self.overlay)
+        # Server-owned keys win over the overlay: a bridge must not be able to
+        # forge the pause flag or claim a bot seat it does not hold.
+        state["paused"] = bool(self.paused)
+        state["bots"] = list(self._bot_attached)
+        return state
+
+    def advance(self, seconds: float) -> float:
+        """Step ``seconds`` of virtual time exactly as the live loop does.
+
+        The live loop paces this on ``time.monotonic()``; a test calls ``advance`` to
+        run a match with no wall-clock wait.  Returns the new virtual clock.
+        """
+        for _ in range(max(1, int(round(seconds / DT)))):
+            if not self.paused:
+                self.arena.step(1)
+                effects.restore_if_spent(self.arena)
+                self._bot_runtime(self.clock)
+                self._watch_match(self.clock)
+            self.clock += DT
+        return self.clock
+
+    def _push_state(self, now: float) -> None:
+        try:
+            state = self.state_payload(now)
+        except Exception as exc:               # a scene swap mid-frame: keep the last one
+            self.log(f"state unavailable: {exc}")
+            return
+        text = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
+        if text != self._last_state_json or now - self._last_state_at >= STATE_INTERVAL:
+            self._last_state_json = text
+            self._last_state_at = now
+            msg = bytes((protocol.STATE,)) + text.encode("utf-8")
+            for client in list(self.clients):
+                if client.ready and client.ws:
+                    self._send_binary(client, msg)
+
+    # -- socket plumbing --------------------------------------------------
+    def _accept(self, listener: socket.socket) -> None:
+        try:
+            sock, addr = listener.accept()
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError as exc:
+            self.log(f"accept failed: {exc}")
+            return
+        sock.setblocking(False)
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        client = Client(sock, addr)
+        self.clients.append(client)
+        self.selector.register(sock, selectors.EVENT_READ, client)
+        self.log(f"client {addr[0]}:{addr[1]} connected")
+
+    def _service(self, client: Client, mask: int) -> None:
+        if client.closed:
+            return
+        if mask & selectors.EVENT_WRITE:
+            self._flush(client)
+        if client.closed or not (mask & selectors.EVENT_READ):
+            return
+        try:
+            data = client.sock.recv(65536)
+        except (BlockingIOError, InterruptedError):
+            return
+        except OSError:
+            self._drop(client, "recv error")
+            return
+        if not data:
+            self._drop(client, "closed by peer")
+            return
+        client.rbuf += data
+        if not client.ws:
+            self._handshake(client)
+        if client.ws and not client.closed:
+            self._read_ws(client)
+
+    def _send_text(self, client: Client, message: str) -> None:
+        """One text WebSocket frame."""
+        self._send(client, _frame(0x1, message.encode("utf-8")))
+
+    def _send_binary(self, client: Client, message: bytes) -> None:
+        """One protocol message inside an unmasked binary WebSocket frame."""
+        self._send(client, _frame(0x2, message))
+
+    def _send(self, client: Client, data: bytes) -> None:
+        if client.closed:
+            return
+        client.outbuf += data
+        if len(client.outbuf) > MAX_OUTBOUND:
+            self._drop(client, "outbound buffer overflow")
+            return
+        self._flush(client)
+
+    def _flush(self, client: Client) -> None:
+        if client.closed:
+            return
+        if client.outbuf:
+            try:
+                sent = client.sock.send(client.outbuf)
+                if sent:
+                    del client.outbuf[:sent]
+            except (BlockingIOError, InterruptedError):
+                pass
+            except OSError:
+                self._drop(client, "send error")
+                return
+        if client.outbuf:
+            self._want_write(client, True)
+        else:
+            self._want_write(client, False)
+            if client.close_after:
+                self._drop(client, "response sent")
+
+    def _want_write(self, client: Client, want: bool) -> None:
+        if client.write_reg == want or client.closed:
+            return
+        client.write_reg = want
+        events = selectors.EVENT_READ | (selectors.EVENT_WRITE if want else 0)
+        try:
+            self.selector.modify(client.sock, events, client)
+        except (KeyError, ValueError, OSError):
+            pass
+
+    def _drop(self, client: Client, why: str, quiet: bool = False) -> None:
+        if client.closed:
+            return
+        client.closed = True
+        try:
+            self.selector.unregister(client.sock)
+        except (KeyError, ValueError, OSError):
+            pass
+        try:
+            client.sock.close()
+        except OSError:
+            pass
+        try:
+            self.clients.remove(client)
+        except ValueError:
+            pass
+        if client is self.bridge:
+            self.bridge = None
+        if not quiet:
+            self.log(f"client {client.addr[0]}:{client.addr[1]} dropped: {why}")
+
+    # -- HTTP + handshake -------------------------------------------------
+    def _authorise(self, client: Client, presented) -> bool:
+        """Token decides, not the peer address.  Only an unset token falls back
+        to loopback, so a LAN viewer cannot ride a local exemption through the
+        proxy: with a token configured, loopback must present it too."""
+        if self.token:
+            return opauth.matches(self.token, presented)
+        return _is_loopback(client.addr)
+
+    def _handshake(self, client: Client) -> None:
+        end = client.rbuf.find(b"\r\n\r\n")
+        if end < 0:
+            if len(client.rbuf) > HEADER_LIMIT:
+                self._drop(client, "request header too large")
+            return
+        head = bytes(client.rbuf[:end])
+        del client.rbuf[:end + 4]
+
+        lines = head.split(b"\r\n")
+        try:
+            method, target, _version = lines[0].decode("latin-1").split(" ", 2)
+        except ValueError:
+            self._http(client, 400, b"bad request")
+            return
+        headers = {}
+        for line in lines[1:]:
+            if b":" in line:
+                name, value = line.split(b":", 1)
+                headers[name.strip().lower()] = value.strip()
+
+        path, _, query = target.partition("?")
+        upgrade = headers.get(b"upgrade", b"").lower()
+        key = headers.get(b"sec-websocket-key")
+
+        if path == "/game" and b"websocket" in upgrade and key:
+            accept = base64.b64encode(hashlib.sha1(key + GUID).digest()).decode("ascii")
+            response = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode("ascii")
+            self._set_role(client, ROLE_OPERATOR if self._authorise(client, _query_token(query))
+                           else ROLE_VIEWER)
+            client.ws = True
+            client.ready = True
+            self.log(f"client {client.addr[0]}:{client.addr[1]} websocket open ({client.role})")
+            self._send(client, response)
+            self._snapshot(client)
+            return
+
+        if method != "GET":
+            self._http(client, 400, b"only GET is served")
+            return
+        name = STATIC.get(path)
+        if name is None:
+            self._http(client, 404, b"not found")
+            return
+        try:
+            body = (WEB_ROOT / name).read_bytes()
+        except OSError:
+            self._http(client, 404, b"missing web asset")
+            return
+        self._http(client, 200, body, CONTENT_TYPES.get(Path(name).suffix,
+                                                         "application/octet-stream"))
+
+    def _http(self, client: Client, status: int, body: bytes,
+              content_type: str = "text/plain; charset=utf-8") -> None:
+        head = (
+            f"HTTP/1.1 {status} {REASONS.get(status, 'Error')}\r\n"
+            f"Content-Type: {content_type}\r\n"
+            f"Content-Length: {len(body)}\r\n"
+            "Cache-Control: no-store\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")
+        client.close_after = True
+        self._send(client, head + body)
+
+    # -- WebSocket framing ------------------------------------------------
+    def _read_ws(self, client: Client) -> None:
+        while not client.closed:
+            buf = client.rbuf
+            if len(buf) < 2:
+                return
+            b1, b2 = buf[0], buf[1]
+            fin = bool(b1 & 0x80)
+            opcode = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            length = b2 & 0x7F
+            offset = 2
+            if length == 126:
+                if len(buf) < 4:
+                    return
+                length = struct.unpack_from(">H", buf, 2)[0]
+                offset = 4
+            elif length == 127:
+                if len(buf) < 10:
+                    return
+                length = struct.unpack_from(">Q", buf, 2)[0]
+                offset = 10
+            if length > MAX_INBOUND:
+                self._drop(client, "inbound frame too large")
+                return
+            mask_key = None
+            if masked:
+                if len(buf) < offset + 4:
+                    return
+                mask_key = bytes(buf[offset:offset + 4])
+                offset += 4
+            total = offset + length
+            if len(buf) < total:
+                return
+            payload = bytes(buf[offset:total])
+            del client.rbuf[:total]
+            if mask_key is not None:
+                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+            self._on_frame(client, opcode, fin, payload)
+
+    def _on_frame(self, client: Client, opcode: int, fin: bool, payload: bytes) -> None:
+        if opcode == 0x8:                      # close
+            self._send(client, _frame(0x8, b""))
+            client.close_after = True
+            self._flush(client)
+            return
+        if opcode == 0x9:                      # ping
+            self._send(client, _frame(0xA, payload))
+            return
+        if opcode == 0xA:                      # pong
+            return
+        if opcode in (0x1, 0x2):
+            if not fin:
+                client.frag = bytearray(payload)
+                client.frag_op = opcode
+                return
+            if opcode == 0x1:
+                self._command(client, payload)
+            return
+        if opcode == 0x0:                      # continuation
+            if client.frag is None:
+                self._drop(client, "unexpected continuation frame")
+                return
+            client.frag += payload
+            if len(client.frag) > MAX_INBOUND:
+                self._drop(client, "inbound message too large")
+                return
+            if fin:
+                data = bytes(client.frag)
+                kind = client.frag_op
+                client.frag = client.frag_op = None
+                if kind == 0x1:
+                    self._command(client, data)
+            return
+        self._drop(client, f"unsupported opcode 0x{opcode:x}")
+
+    # -- commands ---------------------------------------------------------
+    def _refuse(self, client: Client, reason: str) -> None:
+        now = time.monotonic()
+        addr_str = f"{client.addr[0]}:{client.addr[1]}"
+        last = self._refused_at.get(addr_str, 0.0)
+        if now - last >= REFUSE_LOG_INTERVAL:
+            self._refused_at[addr_str] = now
+            self.log(f"client {addr_str} command refused: {reason}")
+
+    def _command(self, client: Client, data: bytes) -> None:
+        try:
+            command = protocol.parse_command(data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
+            self.log(f"client {client.addr[0]}:{client.addr[1]} sent an invalid command")
+            return
+
+        kind = command.get("t")
+
+        if kind == "auth":
+            self._authenticate(client, command)
+            return
+
+        if kind == "control_result":
+            # Only the bridge answers a pending ledger command.
+            if client.role != ROLE_BRIDGE:
+                self._reply(client, {"ok": False, "reason": "refused-role", "cmd": kind})
+                return
+            self._complete_control(command)
+            return
+
+        if kind in OPERATOR_COMMANDS and client.role != ROLE_OPERATOR:
+            # The bridge needs exactly one operator command: publishing the overlay.
+            if not (client.role == ROLE_BRIDGE and kind == "overlay"):
+                self._refuse(client, f"unauthorised operator command '{kind}'")
+                self._reply(client, {"ok": False, "reason": "refused-auth", "cmd": kind})
+                return
+
+        if kind == "state":
+            self._send_binary(client, protocol.encode_state(self.state_payload()))
+        elif kind == "overlay":
+            payload = command.get("data")
+            if isinstance(payload, dict):
+                self.overlay.update(payload)
+                self._overlay_at = self.clock
+                self._push_state(self.clock)
+        elif kind == "effect":
+            reply = self._effect(command)
+            self._send_text(client, json.dumps(reply, separators=(",", ":")))
+        elif kind in ("aim", "power", "fire"):
+            index = self._command_index(command)
+            if not self._may_control(client):
+                self._refuse(client, f"role '{client.role}' may not drive the tank")
+                detail = self._control_refusal(command, index)
+                detail["reason"] = "refused-role"
+                self._reply(client, detail)
+                return
+            ok = bool(self._control(command, client))
+            # One immediate reply per control command (B1): without it a dropped
+            # shot is indistinguishable from a queued one for the caller.  A
+            # refusal carries the game's phase and turn, so the journal explains
+            # itself instead of ending in "no reason".
+            reply = {"ok": ok, "cmd": kind, "i": index}
+            if not ok:
+                reply = self._control_refusal(command, index)
+                self._log_control_refusal(index, reply)
+            else:
+                self._human_drive(index)
+            self._reply(client, reply)
+        elif kind in CONTROL_COMMANDS:
+            self._relay_control(client, kind, command)
+        elif kind in ("pause", "resume", "takeover", "release", "inject", "mode"):
+            self._reply(client, self._operate(kind, command))
+
+    def _reply(self, client: Client, payload: dict) -> None:
+        self._send_text(client, json.dumps(payload, separators=(",", ":")))
+
+    # -- roles and the bridge relay ----------------------------------------
+    @staticmethod
+    def _set_role(client: Client, role: str) -> None:
+        client.role = role
+        client.operator = role == ROLE_OPERATOR
+
+    def _authenticate(self, client: Client, command: dict) -> None:
+        """First-frame promotion: ``role: bridge`` or the operator token."""
+        if command.get("role") == ROLE_BRIDGE:
+            ok = bool(self.bridge_token) and opauth.matches(
+                self.bridge_token, command.get("token"))
+            if ok:
+                self._set_role(client, ROLE_BRIDGE)
+                self.bridge = client
+                self.log(f"client {client.addr[0]}:{client.addr[1]} authenticated as bridge")
+            else:
+                self._refuse(client, "bridge token refused")
+            self._reply(client, {"ok": ok, "role": client.role})
+            return
+
+        # Operator path, unchanged: token, or loopback when no token is set.
+        ok = self._authorise(client, command.get("token"))
+        if ok:
+            self._set_role(client, ROLE_OPERATOR)
+        self._reply(client, {"ok": ok, "operator": client.operator})
+
+    def _may_control(self, client: Client) -> bool:
+        """Only operator and bridge drive the tank.  With no bridge token there
+        is no second identity to check, so today's open behaviour is kept."""
+        if self.bridge_token is None:
+            return True
+        return client.role in (ROLE_OPERATOR, ROLE_BRIDGE)
+
+    def _relay_control(self, client: Client, kind: str, command: dict) -> None:
+        """Forward ``seat``/``kick``/``credits``/``reset`` to the bridge.
+
+        No reply goes to the operator here: the bridge owns the ledger, so its
+        answer is the only truthful one.  The pending id never leaves the server.
+        """
+        if self.bridge is None or self.bridge.closed:
+            self._reply(client, {"ok": False, "reason": "no-bridge", "cmd": kind})
+            return
+        self._control_seq += 1
+        cid = self._control_seq
+        payload = {k: v for k, v in command.items() if k not in ("t", "id")}
+        payload.update({"t": "control", "id": cid, "cmd": kind})
+        self._pending[cid] = {
+            "client": client,
+            "cmd": kind,
+            "expires": time.monotonic() + CONTROL_TIMEOUT,
+        }
+        self._send_text(self.bridge, json.dumps(payload, separators=(",", ":")))
+
+    def _complete_control(self, command: dict) -> None:
+        try:
+            cid = int(command.get("id"))
+        except (TypeError, ValueError):
+            return
+        entry = self._pending.pop(cid, None)
+        if entry is None:                 # unknown, stale or already timed out
+            return
+        client = entry["client"]
+        if client.closed:
+            return
+        reply = {"ok": bool(command.get("ok")), "cmd": entry["cmd"]}
+        detail = command.get("detail")
+        if detail is not None:
+            reply["detail"] = detail
+        self._reply(client, reply)
+
+    def _expire_pending(self, now: float) -> None:
+        for cid, entry in list(self._pending.items()):
+            if now < entry["expires"]:
+                continue
+            del self._pending[cid]
+            client = entry["client"]
+            if not client.closed:
+                self._reply(client, {"ok": False, "reason": "bridge-timeout",
+                                     "cmd": entry["cmd"]})
+
+    # -- console commands ---------------------------------------------------
+    def _operate(self, kind: str, command: dict) -> dict:
+        if kind == "pause":
+            self.paused = True
+            return {"ok": True, "paused": True}
+        if kind == "resume":
+            self.paused = False
+            return {"ok": True, "paused": False}
+        if kind == "takeover":
+            index = self._tank_index(command)
+            if index is None:
+                return {"ok": False, "reason": "bad-args"}
+            self.takeover = index
+            self._human_drive(index)
+            return {"ok": True, "takeover": index}
+        if kind == "release":
+            self.takeover = None
+            return {"ok": True, "takeover": None}
+        if kind == "inject":
+            return self._inject(command)
+        if kind == "mode":
+            return self._set_mode(command)
+        # Unknown / un-routed console command: refuse instead of pretending.
+        return {"ok": False, "reason": "unknown-command", "cmd": kind}
+
+    @staticmethod
+    def _command_index(command: dict) -> int | None:
+        """The tank a control command names, exactly as ``_control`` reads it."""
+        try:
+            return int(command.get("i"))
+        except (TypeError, ValueError):
+            return None
+
+    def _tank_index(self, command: dict) -> int | None:
+        """``i``, else ``team``, else the operator's takeover, else current turn."""
+        battle = self.arena.battle
+        world = getattr(battle, "world", None)
+        if world is None:
+            return None
+        if command.get("i") is not None:
+            try:
+                index = int(command["i"])
+            except (TypeError, ValueError):
+                return None
+        elif command.get("team") is not None:
+            try:
+                team = int(command["team"])
+            except (TypeError, ValueError):
+                return None
+            match = [t for t in world.tanks if t.team == team]
+            if not match:
+                return None
+            index = match[0].index
+        elif self.takeover is not None:
+            index = self.takeover
+        elif getattr(battle, "current", None) is not None:
+            index = battle.current.index
+        else:
+            return None
+        if not any(t.index == index for t in world.tanks):
+            return None
+        return index
+
+    def _inject(self, command: dict) -> dict:
+        parsed = opauth.parse_grammar(command.get("text"))
+        if not parsed:
+            return {"ok": False, "reason": "bad-text"}
+        index = self._tank_index(command)
+        if index is None:
+            return {"ok": False, "reason": "bad-args"}
+        applied: list[str] = []
+        if "aim" in parsed and self._control({"t": "aim", "i": index, "a": parsed["aim"]}):
+            applied.append("aim")
+        if "power" in parsed and self._control({"t": "power", "i": index, "p": parsed["power"]}):
+            applied.append("power")
+        if parsed.get("fire") and self._control({"t": "fire", "i": index}):
+            applied.append("fire")
+        if not applied:
+            return {"ok": False, "reason": "not-aiming", "index": index}
+        # The operator drove this tank through the same seam a viewer uses, so the
+        # bot must sit the rest of the turn out (B2's hand-over rule).
+        self._human_drive(index)
+        return {"ok": True, "index": index, "applied": applied, "parsed": parsed}
+
+    def _round_active(self) -> bool:
+        """True while a battle scene is on top, so a mode switch would cut a round."""
+        battle = self.arena.battle
+        return battle is not None and self.arena.app.stack[-1] is battle
+
+    def _set_mode(self, command: dict) -> dict:
+        value = command.get("value")
+        if value not in ("single", "two"):
+            return {"ok": False, "reason": "bad-mode"}
+        if self._round_active():
+            return {"ok": False, "reason": "round-in-progress"}
+        try:
+            self._start_match(value)
+        except (ValueError, RuntimeError) as exc:
+            return {"ok": False, "reason": f"start-failed: {exc}"}
+        self.takeover = None
+        return {"ok": True, "mode": value, "restarted": True}
+
+    def _effect(self, command: dict) -> dict:
+        effect_kind = command.get("kind")
+        if effect_kind == "heal":
+            try:
+                index = int(command["i"])
+                amount = int(command.get("amount", 1))
+            except (KeyError, TypeError, ValueError):
+                return {"ok": False, "healed": 0, "hp": None, "max_hp": None, "reason": "bad-args"}
+            return effects.heal(self.arena, index, amount)
+        elif effect_kind == "shell":
+            try:
+                index = int(command["i"])
+                key = str(command["key"])
+            except (KeyError, TypeError, ValueError):
+                return {"ok": False, "key": None, "previous": None, "name": None, "reason": "bad-args"}
+            return effects.load_shell(self.arena, index, key)
+        elif effect_kind == "special":
+            return effects.special_round(self.arena, self.rng)
+        else:
+            return {"ok": False, "reason": f"unknown-kind: {effect_kind}"}
+
+    def _control_refusal(self, command: dict, index: int | None) -> dict:
+        """Why a control command was refused, in the game's own words.
+
+        A bare ``{"ok": false}`` is undiagnosable from the bridge journal.  The
+        ``phase`` and ``turn`` here are exactly what ``Arena.state()`` reports,
+        i.e. the values the caller's last state frame carried, so the journal
+        line and the caller's own log can be compared without guessing.
+        """
+        try:
+            state = self.arena.state()
+        except Exception:
+            state = {}
+        phase = state.get("phase")
+        turn = state.get("turn")
+        if self.paused:
+            reason = "paused"
+        elif state.get("finished"):
+            reason = "finished"
+        elif phase != "AIMING":
+            reason = "not-aiming"
+        else:
+            reason = "not-your-turn"
+        return {"ok": False, "cmd": command.get("t"), "i": index,
+                "reason": reason, "phase": phase, "turn": turn}
+
+    def _log_control_refusal(self, index: int | None, detail: dict) -> None:
+        """One line per second per tank, so a runaway cannot flood the journal."""
+        now = time.monotonic()
+        key = -1 if index is None else int(index)
+        last = self._control_refused_at.get(key)
+        if last is not None and now - last < CONTROL_REFUSE_LOG_INTERVAL:
+            return
+        self._control_refused_at[key] = now
+        self.log(f"control refused: {detail.get('cmd')} i={detail.get('i')} "
+                 f"reason={detail.get('reason')} phase={detail.get('phase')} "
+                 f"turn={detail.get('turn')}")
+
+    def _control(self, command: dict, client: Client | None = None) -> bool:
+        """Turn a panel command into the game's own aim/power/fire messages."""
+        try:
+            index = int(command.get("i"))
+        except (TypeError, ValueError):
+            return False
+        # A paused match is not stepping: taking a shot now would queue it out
+        # of sight, so refuse it and say "paused".
+        if self.paused:
+            return False
+        # A viewer may only steer while no operator has taken the tank over.
+        if client is not None and not client.operator and self.takeover is not None:
+            return False
+        if client is not None and client.operator and self.takeover is not None \
+                and index != self.takeover:
+            return False
+        battle = self.arena.battle
+        if battle is None or getattr(battle, "world", None) is None:
+            return False
+        current = getattr(battle, "current", None)
+        phase = getattr(battle, "phase", None)
+        if current is None or current.index != index or phase is None or phase.name != "AIMING":
+            return False
+        try:
+            if battle._control(current) != "remote":
+                return False
+        except Exception:
+            return False
+
+        slot = self.arena._pending.setdefault(index, {"angle": current.angle, "power": current.power})
+        angle = _clamp(command.get("a"), slot["angle"], 2.0, 178.0)
+        power = _clamp(command.get("p"), slot["power"], 1.0, 100.0)
+        slot["angle"], slot["power"] = angle, power
+
+        if command.get("t") == "fire":
+            self.arena.net.push("fire", index, {"a": angle, "p": power})
+        else:
+            self.arena.net.push("aim", index, {"a": angle, "p": power})
+        return True
+
+
+def _clamp(value, default: float, low: float, high: float) -> float:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return float(default)
+    return max(low, min(high, value))
+
+
+def serve(arena: Arena, host: str = "127.0.0.1", port: int = 8090,
+          mode: str = "two", log=print, token: str | None = None,
+          bridge_token: str | None = None) -> None:
+    """Build a Server and run it until interrupted.
+
+    ``token`` and ``bridge_token`` are normally left as ``None`` so the server
+    resolves them from argv, the environment or the token files at startup.
+    """
+    Server(arena, host=host, port=port, mode=mode, log=log, token=token,
+           bridge_token=bridge_token).serve_forever()

@@ -1,0 +1,141 @@
+"""tanktok M2 wire protocol: binary cells out, text commands in.
+
+Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
+
+    0x01  FULL   u8 cols, u8 rows, then the whole grid as 14-byte cell records.
+                 Sent first on every connection (a fresh snapshot) and after
+                 any grid resize.
+    0x02  DELTA  the 14-byte records for changed cells only, nothing else.
+                 Exactly the payload ``ControlIO.present()`` handed over; a
+                 delta is never empty.
+    0x03  STATE  UTF-8 JSON, the dict from PLAN 5.10:
+                 {mode, phase, turn, round, wins, wind, finished,
+                  likesToNextSpecial, tanks:[{index, team, hp, max_hp,
+                  alive, ammo, charge}]}
+                 Sent at 4 Hz and whenever the dict changes.
+
+Cell record, little endian, ``struct <HHI6B``, 14 bytes::
+
+    x   u16   column
+    y   u16   row
+    cp  u32   unicode codepoint of the glyph
+    fg  R, G, B   foreground colour
+    bg  R, G, B   background colour
+
+Client -> server, **text** WebSocket frames, one JSON object each:
+
+    {"t":"aim",   "i":0, "a":78}          set angle, keep the stored power
+    {"t":"power", "i":0, "p":80}          set power, keep the stored angle
+    {"t":"fire",  "i":0, "nonce":"..."}   fire with the last aim/power
+    {"t":"state"}                         answer with one 0x03 state now
+
+``i`` is the tank index from the state message, not the team.
+
+Every helper here is pure: no socket, no game, so the format is unit-testable.
+"""
+from __future__ import annotations
+
+import json
+import struct
+
+FULL = 0x01
+DELTA = 0x02
+STATE = 0x03
+
+CELL = struct.Struct("<HHI6B")
+CELL_SIZE = CELL.size  # 14
+
+MAX_DIM = 255
+
+
+def _check_dim(name: str, value: int) -> int:
+    value = int(value)
+    if not 0 < value <= MAX_DIM:
+        raise ValueError(f"{name} must be 1..{MAX_DIM}, got {value}")
+    return value
+
+
+def encode_full(cols: int, rows: int, records: bytes) -> bytes:
+    """0x01: dimensions followed by the complete grid's records."""
+    records = bytes(records)
+    if len(records) % CELL_SIZE:
+        raise ValueError("full-frame payload is not a whole number of cell records")
+    return bytes((FULL, _check_dim("cols", cols), _check_dim("rows", rows))) + records
+
+
+def encode_delta(records: bytes) -> bytes:
+    """0x02: changed-cell records only. Deliberately no count or dimensions."""
+    records = bytes(records)
+    if not records or len(records) % CELL_SIZE:
+        raise ValueError("delta payload must be one or more whole cell records")
+    return bytes((DELTA,)) + records
+
+
+def encode_state(state: dict) -> bytes:
+    """0x03: compact UTF-8 JSON."""
+    text = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
+    return bytes((STATE,)) + text.encode("utf-8")
+
+
+def pack_cells(back) -> bytes:
+    """Pack a live ``Screen.back`` grid (rows of ``(ch, fg, bg)``) as records.
+
+    This is what a full frame carries for every cell, including blanks, so a
+    client can start from any frame without knowing what came before.
+    """
+    out = []
+    append = out.append
+    for y, row in enumerate(back):
+        for x, (ch, fg, bg) in enumerate(row):
+            append(CELL.pack(
+                x, y, ord((ch or " ")[:1]),
+                _clamp(fg[0]), _clamp(fg[1]), _clamp(fg[2]),
+                _clamp(bg[0]), _clamp(bg[1]), _clamp(bg[2]),
+            ))
+    return b"".join(out)
+
+
+def _clamp(value) -> int:
+    return max(0, min(255, int(value)))
+
+
+def split_message(data: bytes):
+    """Decode one server->client message.
+
+    Returns ``(kind, cols, rows, payload)``.  For STATE, payload is the raw
+    UTF-8 bytes; for FULL/DELTA it is the cell records.  Raises ValueError on
+    a malformed frame.
+    """
+    if not data:
+        raise ValueError("empty message")
+    kind = data[0]
+    if kind == FULL:
+        if len(data) < 3:
+            raise ValueError("truncated full frame")
+        cols, rows = data[1], data[2]
+        records = data[3:]
+        if len(records) % CELL_SIZE:
+            raise ValueError("full frame is not a whole number of records")
+        return kind, cols, rows, records
+    if kind == DELTA:
+        records = data[1:]
+        if not records or len(records) % CELL_SIZE:
+            raise ValueError("delta is not one or more whole records")
+        return kind, None, None, records
+    if kind == STATE:
+        return kind, None, None, data[1:]
+    raise ValueError(f"unknown message type 0x{kind:02x}")
+
+
+def iter_cells(records: bytes):
+    """Yield ``(x, y, cp, fr, fg_, fb, br, bg_, bb)`` for each 14-byte record."""
+    for off in range(0, len(records) - CELL_SIZE + 1, CELL_SIZE):
+        yield CELL.unpack_from(records, off)
+
+
+def parse_command(text: str) -> dict:
+    """Parse one client text message into a command dict."""
+    obj = json.loads(text)
+    if not isinstance(obj, dict) or not isinstance(obj.get("t"), str):
+        raise ValueError("command must be a JSON object with a string 't'")
+    return obj

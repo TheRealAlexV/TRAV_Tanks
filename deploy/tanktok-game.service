@@ -1,0 +1,73 @@
+# =============================================================================
+# tanktok-game — the Python panel (HTTP + RFC6455 WebSocket, stdlib only)
+# -----------------------------------------------------------------------------
+# Install: /etc/systemd/system/tanktok-game.service  (deploy/install.sh does it)
+#
+# Serves the static pages and the /game socket from ONE port on the CT. It is
+# the only ingress into the CT: nginx on web01 proxies tanktok.therealalexv.com
+# to <CT>:8090 and nothing else is exposed.
+#
+# --host 0.0.0.0 is REQUIRED. The CLI default is 127.0.0.1
+# (game/tanktok/__main__.py:18), which would make the vhost on web01 a 502.
+#
+# This process writes no files (verified: no open()/write path in
+# game/tanktok/*.py), so ProtectSystem=strict needs no ReadWritePaths here and
+# the whole filesystem stays read-only to it.
+# =============================================================================
+
+[Unit]
+Description=tanktok game panel (HTTP + WebSocket on :8090)
+Documentation=file:/opt/tanktok/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+# Never thrash: 5 starts in 60 s, then systemd gives up and stays failed.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=tanktok
+Group=tanktok
+WorkingDirectory=/opt/tanktok/game
+
+# -B: no __pycache__ writes into the read-only tree. -u: unbuffered journal lines.
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+
+# TANKTOK_OPERATOR_TOKEN + TANKTOK_BRIDGE_TOKEN, mode 0640 root:tanktok.
+EnvironmentFile=/etc/tanktok/game.env
+
+ExecStart=/usr/bin/python3 -m tanktok --host 0.0.0.0 --port 8090 --mode two
+
+Restart=on-failure
+RestartSec=2
+
+# --- hardening ---------------------------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# --- logging -----------------------------------------------------------------
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tanktok-game
+
+[Install]
+WantedBy=multi-user.target

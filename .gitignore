@@ -1,0 +1,20 @@
+# Runtime state: the SQLite ledger and its WAL siblings.
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Secrets: tokens, keys, env files. Nothing here is ever committed.
+.env
+.env.*
+*.token
+*.key
+bridge.env
+operator.token

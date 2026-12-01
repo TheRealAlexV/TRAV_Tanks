@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · roster</title>
+<link rel="stylesheet" href="/overlay.css">
+</head>
+<body data-page="roster">
+<div class="stage stage-roster">
+  <section class="panel roster">
+
+    <header class="roster-head">
+      <div class="lead">
+        <span class="eyebrow">LIVE ROSTER</span>
+        <span class="round" id="rRound">ROUND 3</span>
+      </div>
+      <div class="right">
+        <span class="mode" id="modeLabel">TWO TEAMS</span>
+        <span class="demo-tag" id="demoTag">DEMO</span>
+      </div>
+    </header>
+
+    <div class="teams">
+      <section class="team a" data-team="0">
+        <header class="team-head">
+          <span class="tn">TEAM A</span>
+          <span class="tc">6 SEATED</span>
+        </header>
+        <div class="team-list" id="listA">
+          <div class="track"></div>
+          <div class="empty"><span class="slot">+</span><span class="txt"><span class="t1">SEATS OPEN</span><span class="t2">1 COIN SEATS YOU</span></span></div>
+        </div>
+        <footer class="team-foot"><span>BANKED</span><span class="tt">0</span></footer>
+      </section>
+
+      <section class="team b" data-team="1">
+        <header class="team-head">
+          <span class="tn">TEAM B</span>
+          <span class="tc">6 SEATED</span>
+        </header>
+        <div class="team-list" id="listB">
+          <div class="track"></div>
+          <div class="empty"><span class="slot">+</span><span class="txt"><span class="t1">SEATS OPEN</span><span class="t2">1 COIN SEATS YOU</span></span></div>
+        </div>
+        <footer class="team-foot"><span>BANKED</span><span class="tt">0</span></footer>
+      </section>
+    </div>
+
+    <footer class="nextup">
+      <span class="tag">NEXT UP</span>
+      <span class="team t-a" id="nextTeam">A</span>
+      <span class="who" id="nextName">MARCUS</span>
+      <span class="cr" id="nextCredit">6 TURNS</span>
+    </footer>
+
+  </section>
+</div>
+<script src="/overlay.js"></script>
+</body>
+</html>

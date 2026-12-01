@@ -1,0 +1,76 @@
+# =============================================================================
+# tanktok-bridge — TikBox in, credits/seating/turns out
+# -----------------------------------------------------------------------------
+# Install: /etc/systemd/system/tanktok-bridge.service  (deploy/install.sh does it)
+#
+# LISTENS ON NOTHING. It only dials out twice:
+#   TIKBOX_WS_URL  wss://tikbox.vaninollc.com/ws      (viewers, gifts, likes)
+#   GAME_WS_URL    ws://127.0.0.1:8090/game           (commands, frames, state)
+# so the CT needs no inbound port for it at all.
+#
+# Depends on the game being up, but only Wants=/After= — never Requires=. A
+# `systemctl restart tanktok-game` must not take the bridge down with it, and a
+# bridge that starts a moment early must not be killed for it. The bridge
+# reconnects to the game on its own (bridge/game.mjs).
+#
+# Writes exactly one thing: the SQLite store. TANKTOK_DB's default is
+# ../data/tanktok.db relative to bridge/ (bridge/config.mjs:25), i.e.
+# /opt/tanktok/data/tanktok.db — the one ReadWritePaths below.
+# =============================================================================
+
+[Unit]
+Description=tanktok bridge (TikBox events -> game commands)
+Documentation=file:/opt/tanktok/deploy/README.md
+After=network-online.target tanktok-game.service
+Wants=network-online.target tanktok-game.service
+
+# Never thrash: a TikBox outage makes start() reject and exit 1 (index.mjs), so
+# the burst limit is what stops a tight restart loop.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=tanktok
+Group=tanktok
+WorkingDirectory=/opt/tanktok
+
+# Every var the bridge reads, with no secrets in it (mode 0640 root:tanktok).
+EnvironmentFile=/etc/tanktok/bridge.env
+
+ExecStart=/usr/bin/node /opt/tanktok/bridge/index.mjs
+
+Restart=on-failure
+RestartSec=2
+
+# --- hardening ---------------------------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# The SQLite directory, and nothing else. -wal/-shm live beside the db.
+ReadWritePaths=/opt/tanktok/data
+
+# --- logging -----------------------------------------------------------------
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=tanktok-bridge
+
+[Install]
+WantedBy=multi-user.target

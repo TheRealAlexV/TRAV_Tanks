@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok operator</title>
+<link rel="stylesheet" href="/overlay.css">
+<style>
+  /* Layout only.  Colours and type come from overlay.css so the console reads as
+     the same object as the game; nothing here forks the palette. */
+  html, body { overflow: auto; background: var(--ground-deep); }
+  body { height: auto; min-height: 100%; }
+  #app { display: flex; flex-direction: column; gap: 6px; padding: 6px; max-width: 1280px; }
+  #app > * { flex: 0 0 auto; }
+
+  .bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    border: 1px solid var(--edge); background: var(--ground); padding: 5px 7px;
+  }
+  .bar .eyebrow { margin-right: auto; }
+  .pill { border: 1px solid var(--edge); padding: 1px 5px; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+  .pill[data-ok="true"] { color: var(--a); border-color: var(--a-mid); }
+  .pill[data-ok="false"] { color: var(--b); border-color: var(--b-mid); }
+
+  .stats { display: flex; gap: 14px; flex-wrap: wrap; font-size: 10px; color: var(--dim); }
+  .stats b { color: var(--text); font-weight: 700; }
+  .stats .hp i { font-style: normal; color: var(--heart); }
+  .stats .hp i.off { color: var(--edge); }
+
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+  @media (max-width: 700px) { .cols { grid-template-columns: 1fr; } }
+
+  .group { border: 1px solid var(--edge); background: var(--ground); padding: 6px 7px; }
+  .group > .eyebrow { display: block; margin-bottom: 5px; }
+  .row { display: flex; gap: 4px; align-items: center; margin: 3px 0; flex-wrap: wrap; }
+  .row label { font-size: 9px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+
+  input, select {
+    font: inherit; color: var(--text); background: var(--ground-deep);
+    border: 1px solid var(--edge); border-radius: 0; padding: 2px 4px; min-height: 22px;
+  }
+  input { min-width: 0; width: 68px; }
+  input.wide { flex: 1 1 140px; width: auto; }
+  input:focus-visible, select:focus-visible, button:focus-visible {
+    outline: 2px solid var(--gold); outline-offset: 1px;
+  }
+
+  button {
+    font: inherit; font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--text); background: var(--ground-deep);
+    border: 1px solid var(--edge); border-radius: 0; padding: 3px 7px; min-height: 24px;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--a-mid); color: var(--a-pale); }
+  button[data-danger="true"] { color: var(--b-pale); border-color: var(--b-mid); }
+  button[data-armed="true"] { background: var(--b-mid); color: var(--ground-deep); }
+
+  #log {
+    margin: 0; padding: 4px 6px; list-style: none;
+    height: 168px; overflow-y: auto;
+    border: 1px solid var(--edge); background: var(--ground-deep);
+    font-size: 10px; line-height: 1.5;
+  }
+  #log li { white-space: pre-wrap; word-break: break-word; color: var(--dim); }
+  #log li[data-ok="true"] { color: var(--a); }
+  #log li[data-ok="false"] { color: var(--b); }
+  #log .t { color: var(--faint); margin-right: 6px; }
+
+  #gate { border: 1px solid var(--edge); background: var(--ground); padding: 6px 7px; }
+  #gate input { width: 220px; }
+  .hint { color: var(--faint); font-size: 9px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="bar">
+    <span class="eyebrow">tanktok / operator</span>
+    <span class="pill" id="conn" data-ok="false">offline</span>
+    <span class="pill" id="role" data-ok="false">viewer</span>
+    <span class="pill" id="paused" hidden data-ok="false">paused</span>
+    <button id="disconnect" type="button" hidden>disconnect</button>
+  </div>
+
+  <div class="stats" aria-live="polite">
+    <span>turn <b id="s-turn">-</b></span>
+    <span>phase <b id="s-phase">-</b></span>
+    <span>round <b id="s-round">-</b></span>
+    <span>mode <b id="s-mode">-</b></span>
+    <span>credits <b id="s-credits">-</b></span>
+    <span class="hp" id="s-hp"></span>
+  </div>
+
+  <div id="gate" hidden>
+    <form class="row" id="gate-form">
+      <label for="token">operator token</label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="gate-hint">
+      <button type="submit">connect</button>
+      <span class="hint" id="gate-hint">from the URL <code>?op=</code>, or type it once.</span>
+    </form>
+  </div>
+
+  <div class="cols">
+    <div>
+      <div class="group">
+        <span class="eyebrow">flow</span>
+        <div class="row">
+          <button type="button" data-cmd="pause">pause</button>
+          <button type="button" data-cmd="resume">resume</button>
+          <label for="mode-value">mode</label>
+          <select id="mode-value"><option value="two">two</option><option value="single">single</option></select>
+          <button type="button" data-cmd="mode">switch</button>
+        </div>
+        <div class="row">
+          <label for="tk-i">tank</label>
+          <input id="tk-i" type="number" min="0" max="1" step="1" value="0">
+          <button type="button" data-cmd="takeover">takeover</button>
+          <button type="button" data-cmd="release">release</button>
+          <span class="hint">then aim / power / fire below</span>
+        </div>
+        <div class="row">
+          <label for="aim">aim</label>
+          <input id="aim" type="number" min="2" max="178" step="1" value="90">
+          <label for="pow">power</label>
+          <input id="pow" type="number" min="10" max="100" step="1" value="80">
+          <button type="button" id="drive-aim">aim</button>
+          <button type="button" id="drive-fire">fire</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <span class="eyebrow">inject</span>
+        <form class="row" id="inject-form">
+          <label for="inject-text" class="sr">chat line</label>
+          <input id="inject-text" class="wide" type="text" placeholder="a:78 p:90 fire!" autocomplete="off" spellcheck="false">
+          <button type="submit">run</button>
+        </form>
+      </div>
+
+      <div class="group">
+        <span class="eyebrow">effects</span>
+        <div class="row">
+          <label for="eff-i">tank</label>
+          <input id="eff-i" type="number" min="0" max="1" step="1" value="0">
+          <label for="eff-amount">hp</label>
+          <input id="eff-amount" type="number" min="1" max="99" step="1" value="1">
+          <button type="button" id="eff-heal">heal</button>
+        </div>
+        <div class="row">
+          <label for="eff-key">shell</label>
+          <input id="eff-key" type="text" value="eventhorizon" autocomplete="off" spellcheck="false">
+          <button type="button" id="eff-shell">grant</button>
+          <button type="button" id="eff-special">special round</button>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="group">
+        <span class="eyebrow">ledger / menu <span class="hint">(bridge)</span></span>
+        <div class="row">
+          <label for="user">user</label>
+          <input id="user" class="wide" type="text" placeholder="tiktok user id" autocomplete="off" spellcheck="false">
+          <label for="u-team">team</label>
+          <input id="u-team" type="number" min="0" max="1" step="1" value="0">
+        </div>
+        <div class="row">
+          <button type="button" data-cmd="seat">seat</button>
+          <button type="button" data-cmd="kick" data-danger="true">kick</button>
+        </div>
+        <div class="row">
+          <label for="cr-amount">credits</label>
+          <input id="cr-amount" type="number" min="1" step="1" value="1">
+          <button type="button" id="cr-set">set</button>
+          <button type="button" id="cr-add">add</button>
+        </div>
+        <div class="row">
+          <label for="reset-scope">reset</label>
+          <select id="reset-scope"><option value="ledger">ledger</option><option value="likes">likes</option><option value="all">all</option></select>
+          <button type="button" data-cmd="reset" data-danger="true">reset</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <span class="eyebrow">replies <span class="hint">(last 20)</span></span>
+        <ul id="log" role="log" aria-live="polite" aria-relevant="additions"></ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var $ = function (id) { return document.getElementById(id); };
+  var log = $("log");
+  var state = { role: "viewer", paused: false, takeover: null };
+
+  function stamp() {
+    var d = new Date();
+    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2) +
+           ":" + ("0" + d.getSeconds()).slice(-2);
+  }
+
+  function addLog(label, payload) {
+    var ok = payload && payload.ok === true ? "true" : "false";
+    var li = document.createElement("li");
+    li.setAttribute("data-ok", ok);
+    var t = document.createElement("span");
+    t.className = "t";
+    t.textContent = stamp();
+    li.appendChild(t);
+    li.appendChild(document.createTextNode(
+      label + " " + JSON.stringify(payload === undefined ? null : payload)
+    ));
+    log.appendChild(li);
+    while (log.children.length > 20) { log.removeChild(log.firstChild); }
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // ---- token: read from the URL, then wiped from the address bar -----------
+  var token = new URLSearchParams(location.search).get("op") || "";
+  if (token) {
+    try { history.replaceState(null, "", location.pathname); } catch (e) { /* file:// */ }
+  }
+
+  var ws = null;
+  var retry = 0;
+
+  function connect(withToken) {
+    var proto = location.protocol === "https:" ? "wss:" : "ws:";
+    var url = proto + "//" + location.host + "/game" + (withToken ? "?op=" + encodeURIComponent(token) : "");
+    try { ws = new WebSocket(url); } catch (e) { setConn("error", false); return; }
+    ws.binaryType = "arraybuffer";
+
+    ws.onopen = function () {
+      retry = 0;
+      setConn("online", true);
+      $("gate").hidden = true;
+      $("disconnect").hidden = false;
+      $("token").value = "";
+      ws.send(JSON.stringify({ t: "auth", token: token }));
+    };
+    ws.onclose = function () {
+      ws = null;
+      setConn("offline", false);
+      $("disconnect").hidden = true;
+      if (!token) { $("gate").hidden = false; }
+      retry = Math.min(retry + 1, 6);
+      setTimeout(function () { if (!ws) { connect(!!token); } }, 400 * retry);
+    };
+    ws.onerror = function () { setConn("error", false); };
+    ws.onmessage = function (ev) {
+      if (typeof ev.data === "string") { onText(ev.data); return; }
+      var buf = new Uint8Array(ev.data);
+      if (!buf.length) { return; }
+      if (buf[0] === 0x03) { onState(buf.subarray(1)); }
+    };
+  }
+
+  function setConn(text, ok) {
+    var el = $("conn");
+    el.textContent = text;
+    el.setAttribute("data-ok", ok ? "true" : "false");
+  }
+
+  function onText(raw) {
+    var msg;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (msg && typeof msg.ok === "boolean" && ("operator" in msg)) {
+      state.role = msg.operator ? "operator" : "viewer";
+      $("role").textContent = state.role;
+      $("role").setAttribute("data-ok", msg.operator ? "true" : "false");
+      addLog("auth", { ok: msg.ok, operator: msg.operator });
+      return;
+    }
+    if (msg && typeof msg.ok === "boolean") {
+      if ("paused" in msg) {
+        state.paused = !!msg.paused;
+        $("paused").hidden = !state.paused;
+      }
+      if ("takeover" in msg) {
+        state.takeover = msg.takeover;
+        addLog("takeover", msg.takeover === null ? "released" : msg.takeover);
+        return;
+      }
+      addLog("reply", msg);
+    }
+  }
+
+  function onState(bytes) {
+    var s;
+    try { s = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) { return; }
+    if (!s) { return; }
+    $("s-turn").textContent = s.turn === undefined ? "-" : s.turn;
+    $("s-phase").textContent = s.phase || "-";
+    $("s-round").textContent = s.round === undefined ? "-" : s.round;
+    $("s-mode").textContent = s.mode || "-";
+    $("s-credits").textContent = s.credits === undefined ? "n/a" : s.credits;
+    var hp = $("s-hp");
+    hp.textContent = "";
+    (s.tanks || []).forEach(function (t, n) {
+      var span = document.createElement("span");
+      span.style.marginRight = "10px";
+      var max = t.max_hp || 0;
+      var on = Math.max(0, Math.min(max, t.hp || 0));
+      var label = document.createElement("b");
+      label.textContent = "#" + t.index + " ";
+      var hearts = document.createElement("i");
+      hearts.textContent = "\u2665".repeat(on) + "\u2665".repeat(Math.max(0, max - on));
+      if (max && on < max) { hearts.style.color = "var(--edge)"; }
+      span.appendChild(label);
+      span.appendChild(hearts);
+      hp.appendChild(span);
+    });
+  }
+
+  // ---- sending -------------------------------------------------------------
+  function send(obj) {
+    if (!ws || ws.readyState !== 1) { addLog("offline", null); return false; }
+    ws.send(JSON.stringify(obj));
+    return true;
+  }
+
+  function cmd(kind, extra, label) {
+    var payload = { t: kind };
+    if (extra) { Object.keys(extra).forEach(function (k) { payload[k] = extra[k]; }); }
+    if (send(payload)) { addLog("sent " + label, payload); }
+  }
+
+  function num(id) { var v = Number($(id).value); return isFinite(v) ? v : null; }
+  function text(id) { return ($(id).value || "").trim(); }
+
+  function tankArgs() {
+    var i = num("tk-i");
+    return i === null ? {} : { i: i };
+  }
+
+  // ---- buttons -------------------------------------------------------------
+  var handlers = {
+    pause: function () { cmd("pause", {}, "pause"); },
+    resume: function () { cmd("resume", {}, "resume"); },
+    takeover: function () { cmd("takeover", tankArgs(), "takeover"); },
+    release: function () { cmd("release", {}, "release"); },
+    mode: function () { cmd("mode", { value: $("mode-value").value }, "mode"); },
+    seat: function () {
+      var args = { user_id: text("user") };
+      var team = num("u-team");
+      if (team !== null) { args.team = team; }
+      cmd("seat", args, "seat");
+    },
+    kick: function () { cmd("kick", { user_id: text("user") }, "kick"); },
+    reset: function () { cmd("reset", { scope: $("reset-scope").value }, "reset"); }
+  };
+
+  Array.prototype.forEach.call(document.querySelectorAll("button[data-cmd]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var kind = btn.getAttribute("data-cmd");
+      // Destructive commands need a second click inside 3 s.  No dialog: it
+      // steals focus and is not keyboard-consistent with the rest of the panel.
+      if (btn.getAttribute("data-danger") === "true" && btn.getAttribute("data-armed") !== "true") {
+        btn.setAttribute("data-armed", "true");
+        btn.textContent = "confirm " + kind;
+        setTimeout(function () {
+          btn.removeAttribute("data-armed");
+          btn.textContent = kind;
+        }, 3000);
+        return;
+      }
+      btn.removeAttribute("data-armed");
+      btn.textContent = kind;
+      (handlers[kind] || function () { cmd(kind, {}, kind); })();
+    });
+  });
+
+  $("cr-set").addEventListener("click", function () {
+    cmd("credits", { user_id: text("user"), set: num("cr-amount") }, "credits set");
+  });
+  $("cr-add").addEventListener("click", function () {
+    cmd("credits", { user_id: text("user"), add: num("cr-amount") }, "credits add");
+  });
+
+  $("drive-aim").addEventListener("click", function () {
+    var args = tankArgs();
+    args.a = num("aim");
+    cmd("aim", args, "aim");
+  });
+  $("drive-fire").addEventListener("click", function () {
+    var args = tankArgs();
+    args.p = num("pow");
+    args.nonce = String(Date.now());
+    cmd("fire", args, "fire");
+  });
+
+  $("eff-heal").addEventListener("click", function () {
+    cmd("effect", { kind: "heal", i: num("eff-i"), amount: num("eff-amount") }, "heal");
+  });
+  $("eff-shell").addEventListener("click", function () {
+    cmd("effect", { kind: "shell", i: num("eff-i"), key: text("eff-key") }, "shell");
+  });
+  $("eff-special").addEventListener("click", function () {
+    cmd("effect", { kind: "special" }, "special");
+  });
+
+  $("inject-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var line = text("inject-text");
+    if (!line) { return; }
+    cmd("inject", { text: line }, "inject");
+  });
+
+  $("gate-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    token = $("token").value.trim();
+    if (!token) { return; }
+    if (!ws) { connect(true); }
+    else { send({ t: "auth", token: token }); }
+  });
+
+  $("disconnect").addEventListener("click", function () {
+    token = "";
+    if (ws) { ws.close(); }
+    $("gate").hidden = false;
+  });
+
+  // Enter inside a pane acts on its first empty field's form; native forms above
+  // already cover inject and the gate.  Tab order follows the DOM, so every
+  // control is reachable without a mouse.
+  if (token) { connect(true); }
+  else { $("gate").hidden = false; $("token").focus(); }
+})();
+</script>
+</body>
+</html>

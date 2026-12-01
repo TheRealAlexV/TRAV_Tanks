@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · current turn</title>
+<link rel="stylesheet" href="/overlay.css">
+</head>
+<body data-page="turn">
+<div class="stage stage-turn">
+  <section class="panel turn" data-team="0">
+    <div class="turn-main">
+      <div class="avatar a" id="avatarBox"><canvas id="avatar" width="72" height="72"></canvas></div>
+
+      <div class="ident">
+        <div class="eyebrow"><span id="turnLabel" class="team-a-label">TEAM A</span> · <span id="phaseLabel">AIMING</span></div>
+        <div class="name" id="name">MARCUS</div>
+        <div class="badges">
+          <span class="badge badge-follow" id="follow">✓ FOLLOWER</span>
+          <span class="badge badge-bot" id="bot" hidden>BOT</span>
+        </div>
+        <div class="credits">
+          <span class="k">TURN CREDITS</span>
+          <span class="cells" id="credits"></span>
+          <span class="num"><span id="creditsNum">6</span><span>/10</span></span>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><span class="k">ROUND</span><span class="v" id="round">3</span></div>
+        <div class="stat"><span class="k">WINS</span><span class="v" id="wins"><span class="t-a">A</span> 2 <span class="dash">—</span> 1 <span class="t-b">B</span></span></div>
+        <div class="stat"><span class="k">AIM</span><span class="v" id="aim">62°</span></div>
+        <div class="stat"><span class="k">POWER</span><span class="v" id="power">70%</span></div>
+        <div class="stat"><span class="k">HEARTS</span><span class="v hearts" id="hearts">♥♥♥</span></div>
+      </div>
+    </div>
+
+    <div class="timer" id="timer">
+      <span class="secs" id="secs">24</span><span class="unit">s</span>
+      <span class="segbar" id="segs"></span>
+      <span class="demo-tag" id="demoTag">DEMO</span>
+    </div>
+  </section>
+</div>
+<script src="/overlay.js"></script>
+</body>
+</html>
