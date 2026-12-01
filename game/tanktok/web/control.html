@@ -36,8 +36,11 @@
   .row label { font-size: 9px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
 
   input, select {
+    /* 11px text needs an 18px content box: 22px total clipped ascenders and
+       placeholder descenders against the border. */
     font: inherit; color: var(--text); background: var(--ground-deep);
-    border: 1px solid var(--edge); border-radius: 0; padding: 2px 4px; min-height: 22px;
+    border: 1px solid var(--edge); border-radius: 0; padding: 4px 5px; min-height: 28px;
+    line-height: 18px;
   }
   input { min-width: 0; width: 68px; }
   input.wide { flex: 1 1 140px; width: auto; }
@@ -94,7 +97,7 @@
   <div id="gate" hidden>
     <form class="row" id="gate-form">
       <label for="token">operator token</label>
-      <input id="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="gate-hint">
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste token" aria-describedby="gate-hint">
       <button type="submit">connect</button>
       <span class="hint" id="gate-hint">from the URL <code>?op=</code>, or type it once.</span>
     </form>

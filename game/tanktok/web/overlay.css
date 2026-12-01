@@ -245,7 +245,9 @@ b { font-weight: 700; color: var(--text); }
 .credits .num span { color: var(--faint); }
 
 /* one alignment axis: every label starts at 0, every value follows at 62px */
-.stats {
+/* one alignment axis: every label starts at 0, every value follows at 62px.
+   Scoped to the turn card: .stats is also used by the operator console. */
+.turn .stats {
   flex: 0 0 212px;
   display: flex;
   flex-direction: column;
@@ -256,11 +258,11 @@ b { font-weight: 700; color: var(--text); }
   align-self: stretch;
   text-align: left;
 }
-.stat { display: flex; align-items: baseline; gap: 10px; }
-.stat .k { flex: 0 0 52px; }
-.stat .v { font-size: 14px; line-height: 1.1; color: var(--text); letter-spacing: 0.02em; white-space: nowrap; }
-.stat .v.hearts { color: var(--heart); }
-.stat .dash { color: var(--faint); }
+.turn .stat { display: flex; align-items: baseline; gap: 10px; }
+.turn .stat .k { flex: 0 0 52px; }
+.turn .stat .v { font-size: 14px; line-height: 1.1; color: var(--text); letter-spacing: 0.02em; white-space: nowrap; }
+.turn .stat .v.hearts { color: var(--heart); }
+.turn .stat .dash { color: var(--faint); }
 
 .timer {
   flex: 0 0 62px;
@@ -271,13 +273,19 @@ b { font-weight: 700; color: var(--text); }
   border-top: 1px solid var(--edge);
   background: var(--ground-deep);
 }
-/* the number owns a fixed 64px cell: two tabular digits can never shift the bar */
+/* the number owns a fixed 64px cell: two tabular digits can never shift the bar.
+   The box is 52px tall because a 42px glyph needs ~49px of line box; at
+   line-height 1 it painted outside its own cell and looked cut. */
 .timer .secs {
   flex: 0 0 64px;
   width: 64px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   text-align: right;
   font-size: 42px;
-  line-height: 1;
+  line-height: 1.2;
   letter-spacing: -0.02em;
   color: var(--gold);
 }
@@ -344,24 +352,26 @@ b { font-weight: 700; color: var(--text); }
   display: flex;
   flex-direction: column;
   /* the panel's star field, at rest: 1px dots on a 24px tile */
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24'%3E%3Crect x='3' y='5' width='1' height='1' fill='%231a2830'/%3E%3Crect x='15' y='13' width='1' height='1' fill='%23141f26'/%3E%3Crect x='9' y='19' width='1' height='1' fill='%23141f26'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect x='2' y='3' width='1' height='1' fill='%231e2d37'/%3E%3Crect x='11' y='9' width='1' height='1' fill='%2317242d'/%3E%3Crect x='6' y='14' width='1' height='1' fill='%2317242d'/%3E%3C/svg%3E");
 }
 .team-list .track { flex: 0 0 auto; position: relative; z-index: 1; }
 
-/* the next empty seat: a compact slot that sits in the row flow, not a gap */
+/* open seats: when a team is thin, the leftover height becomes one framed
+   "seat area" instead of a void. It collapses to nothing as the rows fill. */
 .team-list .empty {
   position: relative;
   z-index: 1;
-  flex: 0 0 auto;
-  margin: 8px 7px 0;
-  height: 46px;
+  flex: 1 1 auto;
+  min-height: 46px;
+  margin: 8px 7px 8px;
   display: flex;
-  align-items: center;
+  flex-direction: row;
+  align-items: flex-start;
   gap: 9px;
-  padding: 0 9px;
+  padding: 9px;
   border: 1px solid var(--edge);
-  background: var(--ground-deep);
   pointer-events: none;
+  overflow: hidden;
 }
 .team-list .empty .slot {
   flex: 0 0 22px;
@@ -390,7 +400,9 @@ b { font-weight: 700; color: var(--text); }
 }
 .team-list .empty[hidden] { display: none; }
 .track { will-change: transform; }
-.row {
+
+/* rows are scoped to the roster: the operator console has its own .row */
+.roster .row {
   position: relative;
   height: 44px;
   display: flex;
@@ -400,9 +412,9 @@ b { font-weight: 700; color: var(--text); }
   background: var(--ground-deep);
   border-bottom: 1px solid var(--edge-soft);
 }
-.row.up { background: #10241f; }
-.team.b .row.up { background: #241610; }
-.row.up::before {
+.roster .row.up { background: #10241f; }
+.roster .team.b .row.up { background: #241610; }
+.roster .row.up::before {
   content: "";
   position: absolute;
   left: 0;
@@ -411,11 +423,11 @@ b { font-weight: 700; color: var(--text); }
   width: 2px;
   background: var(--a);
 }
-.team.b .row.up::before { background: var(--b); }
-.row .mark { flex: 0 0 8px; font-size: 8px; color: var(--gold); }
-.row .idx { flex: 0 0 14px; font-size: 8px; color: var(--faint); }
-.row .mid { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.row .nm {
+.roster .team.b .row.up::before { background: var(--b); }
+.roster .row .mark { flex: 0 0 8px; font-size: 8px; color: var(--gold); }
+.roster .row .idx { flex: 0 0 14px; font-size: 8px; color: var(--faint); }
+.roster .row .mid { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.roster .row .nm {
   display: flex;
   align-items: baseline;
   gap: 5px;
@@ -425,9 +437,9 @@ b { font-weight: 700; color: var(--text); }
   color: var(--text);
   min-width: 0;
 }
-.row .nm .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row .nm .tick { color: var(--a); font-size: 10px; line-height: 1; }
-.row .nm .bot {
+.roster .row .nm .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roster .row .nm .tick { color: var(--a); font-size: 10px; line-height: 1; }
+.roster .row .nm .bot {
   font-size: 7px;
   letter-spacing: 0.12em;
   color: #d3c6bf;
@@ -436,13 +448,13 @@ b { font-weight: 700; color: var(--text); }
   line-height: 9px;
   align-self: center;
 }
-.row .bar { display: flex; gap: 2px; height: 5px; }
-.row .bar i { width: 7px; height: 5px; background: #2f3f49; display: block; }
-.row .bar i.on { background: var(--a); }
-.team.b .row .bar i.on { background: var(--b); }
-.row .cr { flex: 0 0 auto; font-size: 12px; color: var(--text); min-width: 10px; text-align: right; }
-.row .cr.zero { color: var(--faint); }
-.row.off .nm { color: var(--faint); }
+.roster .row .bar { display: flex; gap: 2px; height: 5px; }
+.roster .row .bar i { width: 7px; height: 5px; background: #2f3f49; display: block; }
+.roster .row .bar i.on { background: var(--a); }
+.roster .team.b .row .bar i.on { background: var(--b); }
+.roster .row .cr { flex: 0 0 auto; font-size: 12px; color: var(--text); min-width: 10px; text-align: right; }
+.roster .row .cr.zero { color: var(--faint); }
+.roster .row.off .nm { color: var(--faint); }
 
 .team-foot {
   flex: 0 0 34px;
