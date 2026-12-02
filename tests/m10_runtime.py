@@ -194,11 +194,11 @@ def test_restart_after_finish():
 
         server.advance(7.0)
         check("no restart while the result screen is still fresh",
-              not any(line.startswith("match:") for line in logs),
-              repr([line for line in logs if line.startswith("match:")]))
+              not any("restarting after finished" in line for line in logs),
+              repr([line for line in logs if "restarting" in line]))
 
         restarted = advance_until(
-            server, lambda: any(line.startswith("match:") for line in logs), 4.0, 0.25)
+            server, lambda: any("restarting after finished" in line for line in logs), 4.0, 0.25)
         check("a restart is logged within ~9s of 'finished'", restarted,
               f"waited {server.clock - finished_at:.1f}s")
         # The beat is measured from the frame the server first saw ``finished``,

@@ -105,9 +105,8 @@ def test_finished_match_restarts_with_state_flowing():
 
     done = advance_until(server, lambda: server.state_payload()["finished"], 400)
     check("the match reached 'finished'", done)
-    before = len([l for l in logs if l.startswith("match:")])
     restarted = advance_until(
-        server, lambda: len([l for l in logs if l.startswith("match:")]) > before, 15)
+        server, lambda: any("restarting after finished" in l for l in logs), 15)
     check("a restart is logged", restarted, repr(logs[-3:]))
     check("the restarted stack is a battle", isinstance(arena.app.stack[-1], BattleScene),
           type(arena.app.stack[-1]).__name__)
