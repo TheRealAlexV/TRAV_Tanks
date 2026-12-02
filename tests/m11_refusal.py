@@ -168,16 +168,15 @@ def main() -> int:
           paused[0]["ok"] is False and paused[0]["reason"] == "paused", f"{paused}")
     server.paused = False
 
-    # -- 5. one log line per second per tank ---------------------------------
+    # -- 5. every refusal is logged, with its tank ----------------------------
     logs.clear()
-    server._control_refused_at.clear()   # wall-clock throttle: start a fresh window
     server.paused = True                 # both tanks refuse, so both can flood
     drive(server, *[{"t": "fire", "i": 0, "nonce": 10 + n} for n in range(5)])
     drive(server, *[{"t": "fire", "i": 1, "nonce": 20 + n} for n in range(5)])
     server.paused = False
     lines = [line for line in logs if line.startswith("control refused:")]
-    check("five refusals on each tank log once per tank",
-          len(lines) == 2, f"{lines}")
+    check("every refusal logs, five per tank",
+          len(lines) == 10, f"{lines}")
     check("the tank is named in the log line",
           any(" i=0 " in line for line in lines) and any(" i=1 " in line for line in lines),
           f"{lines}")

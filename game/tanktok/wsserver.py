@@ -115,7 +115,12 @@ OPERATOR_COMMANDS = frozenset({
 })
 LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 REFUSE_LOG_INTERVAL = 5.0     # seconds between log lines for the same refusal
-CONTROL_REFUSE_LOG_INTERVAL = 1.0   # seconds between refusal lines for one tank
+# A benched tank that produced no accepted control for this long is abandoned,
+# not slow. Longer than the bridge's own turn (30s, 60s with Roses) so this only
+# catches a dead bridge, never a human still aiming.
+STALL_BOUND = float(os.environ.get("TANKTOK_STALL_BOUND", "30"))
+# How long a result/interlude screen may sit before the journal names it.
+IDLE_LOG_DELAY = float(os.environ.get("TANKTOK_IDLE_LOG_DELAY", "15"))
 
 
 def _is_loopback(addr) -> bool:
@@ -215,7 +220,6 @@ class Server:
         # reset clears it, so silence never blanks a live overlay.
         self.overlay: dict = {}
         self._refused_at: dict[str, float] = {}
-        self._control_refused_at: dict[int, float] = {}
         self.rng = random.Random()
         self.clock = time.monotonic()     # the clock the loop (or a test) drives
         # Bots: one driver per tank index, and whether it currently holds the seat.
@@ -223,6 +227,19 @@ class Server:
         self._bot_attached: list[bool] = []
         self._bot_turn: int | None = None
         self._finished_at: float | None = None
+        # Liveness: when each tank last produced an accepted control, when its
+        # bot was benched, and the stalled turn the game-side watchdog is timing.
+        self._last_control: dict[int, float] = {}
+        self._control_key: dict[int, tuple] = {}
+        self._bench_at: dict[int, float] = {}
+        self._stall_key: tuple | None = None
+        self._stall_since: float | None = None
+        self.stall_bound = STALL_BOUND
+        # Observability: last phase tuple seen, and a long interlude/result timer.
+        self._phase_seen: tuple | None = None
+        self._idle_phase: str | None = None
+        self._idle_since: float | None = None
+        self._idle_logged = False
 
     # ``paused`` lives on the Arena so every state frame carries it (B5).
     @property
@@ -277,11 +294,15 @@ class Server:
 
                 now = time.monotonic()
                 self.clock = now
-                while not self.paused and now >= next_step:
-                    self.arena.step(1)
-                    effects.restore_if_spent(self.arena)
-                    self._drain_frames()
-                    self._bot_runtime(now)      # after the step, on the same clock
+                while now >= next_step:
+                    if not self.paused:
+                        self.arena.step(1)
+                        effects.restore_if_spent(self.arena)
+                        self._drain_frames()
+                        self._bot_runtime(now)      # after the step, on the same clock
+                    self._observe(now)
+                    # Even a paused match must reach its auto-restart at the end:
+                    # otherwise pause on the result screen is dead air forever.
                     self._watch_match(now)
                     next_step += DT
                     if now - next_step > 0.5:      # fell far behind: skip, do not burst
@@ -327,28 +348,46 @@ class Server:
                 for client in list(self.clients):
                     if client.ready and client.ws:
                         self._send_binary(client, msg)
+                        client.needs_full = False
             elif payload:
                 msg = protocol.encode_delta(payload)
                 for client in list(self.clients):
-                    if client.ready and client.ws:
-                        self._send_binary(client, msg)
+                    if not (client.ready and client.ws):
+                        continue
+                    # A client still waiting for its first full frame must never
+                    # see a delta painted onto an empty grid (a connect during a
+                    # scene swap used to blank the overlay for a whole round).
+                    if client.needs_full and not self._snapshot(client):
+                        continue
+                    self._send_binary(client, msg)
 
-    def _snapshot(self, client: Client) -> None:
-        """Send the live grid as 0x01 so a new client starts from a real frame."""
+    def _snapshot(self, client: Client) -> bool:
+        """Send the live grid as 0x01 so a client starts from a real frame.
+
+        Returns False (leaving ``needs_full`` set) when the screen is not built,
+        e.g. mid scene swap, so the caller can defer instead of sending deltas.
+        """
         cols, rows = self.arena.io.size()
         try:
             records = protocol.pack_cells(self.arena.app.screen.back)
             msg = protocol.encode_full(cols, rows, records)
-        except (ValueError, IndexError) as exc:     # screen not built yet
+        except (ValueError, IndexError, TypeError) as exc:     # screen not built yet
             self.log(f"snapshot deferred: {exc}")
             client.needs_full = True
-            return
+            return False
         client.needs_full = False
         self._send_binary(client, msg)
+        return True
 
     # -- match lifecycle, bots and stale overlay data ----------------------
     def _start_match(self, mode: str) -> None:
-        """Enter a fresh match and seat a bot wherever nobody has a controller."""
+        """Enter a fresh match and throw away everything scoped to the old one."""
+        # Takeover is a live-session grip. A new match must not inherit it: after
+        # a finished-match auto-restart it locked every viewer out of the panel
+        # with no visible cause.
+        if self.takeover is not None:
+            self.log(f"takeover: cleared on match start (tank {self.takeover})")
+            self.takeover = None
         self.mode = mode
         self.arena.start(mode)
         # ``start`` stages its scene behind a fade; land it now, while this thread
@@ -375,6 +414,15 @@ class Server:
             self.arena.battle = self.arena.app.stack[-1]
         self._last_state_json = None
         self._finished_at = None
+        self._last_control.clear()
+        self._control_key.clear()
+        self._bench_at.clear()
+        self._stall_key = None
+        self._stall_since = None
+        self._phase_seen = None
+        self._idle_phase = None
+        self._idle_since = None
+        self._idle_logged = False
         self._clear_overlay("match restart")
         self._attach_bots()
 
@@ -426,6 +474,7 @@ class Server:
             except Exception:
                 key = None
             self._bench_key[index] = key
+            self._bench_at[index] = self.clock
             self.log(f"bot: tank {index} detached (human took the seat)")
 
     def _control_queue(self):
@@ -517,6 +566,87 @@ class Server:
                 except RuntimeError:
                     pass        # the turn moved under us; the next step re-reads state
 
+    def _observe(self, now: float) -> None:
+        """Journal what the operator needs at 2am: phase moves, long idles, stalls."""
+        try:
+            state = self.arena.state()
+        except Exception:
+            return
+        key = (state.get("phase"), state.get("round"), state.get("turn"))
+        if key != self._phase_seen:
+            old = self._phase_seen
+            self._phase_seen = key
+            self.log(f"match: phase {old[0] if old else '-'} -> {key[0]} "
+                     f"round={key[1]} turn={key[2]}")
+        phase = state.get("phase")
+        if phase in ("INTERLUDE", "RESULT"):
+            if self._idle_phase != phase:
+                self._idle_phase, self._idle_since, self._idle_logged = phase, now, False
+            elif not self._idle_logged and now - self._idle_since >= IDLE_LOG_DELAY:
+                self._idle_logged = True
+                self.log(f"match: {phase} for {now - self._idle_since:.0f}s "
+                         f"round={state.get('round')} turn={state.get('turn')}; "
+                         f"waiting on operator")
+        else:
+            self._idle_phase = None
+            self._idle_since = None
+            self._idle_logged = False
+        self._watch_stall(now, state)
+
+    def _watch_stall(self, now: float, state: dict) -> None:
+        """Recover a turn whose only actor vanished with the bridge.
+
+        A human aim benches the bot for the rest of the turn. If the bridge then
+        dies, nothing in the game re-arms it: the phase stays AIMING forever.
+        Fire only when this turn's tank has no bot, no operator takeover, and no
+        accepted control for ``stall_bound`` seconds. Idempotent: re-attaching
+        the bot clears the condition, so the same turn cannot recover twice.
+        """
+        if self.mode != "two" or not self._bots:
+            # Single team has no bot seat to re-arm, but a human-driven turn can
+            # still be abandoned; fall through and queue the skip for it.
+            if not self._control_key:
+                return
+        if self.paused or self.takeover is not None:
+            self._stall_key = None
+            self._stall_since = None
+            return
+        key = self._turn_key(state)
+        if key is None:
+            self._stall_key = None
+            self._stall_since = None
+            return
+        index = key[1]
+        # A bot holding the seat is the actor: its own delay is legitimate.
+        if 0 <= index < len(self._bot_attached) and self._bot_attached[index]:
+            self._stall_key = None
+            self._stall_since = None
+            return
+        human = self._bench_key.get(index) == key or self._control_key.get(index) == key
+        if not human:
+            return                  # nobody has driven this turn: not our failure
+        if self._stall_key != key:
+            self._stall_key = key
+            self._stall_since = max(now,
+                                    self._last_control.get(index, now),
+                                    self._bench_at.get(index, now))
+        if now - self._stall_since < self.stall_bound:
+            return
+        self._stall_key = None
+        self._stall_since = None
+        reattached = False
+        if 0 <= index < len(self._bot_attached):
+            reattached = not self._bot_attached[index]
+            self._bot_attached[index] = True
+        self._bench_key.pop(index, None)
+        self._bench_at.pop(index, None)
+        self._last_control[index] = now
+        self._unstall()             # drop stale queue entries and queue the skip
+        self.log(f"stall: tank {index} turn {key} recovered reason=no-control "
+                 f"({self.stall_bound:.0f}s); "
+                 f"{'bot re-attached' if reattached else 'no bot seat'}, skip queued")
+        self._push_state(now)
+
     def _watch_match(self, now: float) -> None:
         """Restart a finished match after a short beat, so the stream never idles (S4)."""
         try:
@@ -535,8 +665,15 @@ class Server:
         if self._finished_at is None:
             self._finished_at = now
             self._clear_overlay("match end")
-        elif not self.paused and now - self._finished_at >= RESTART_DELAY:
-            self.log("match: restarting after finished")
+        elif now - self._finished_at >= RESTART_DELAY:
+            # A paused result screen is dead air at 2am, when nobody is there to
+            # press resume. A new match is a fresh control state, so clear pause
+            # as part of the auto-restart and say so.
+            if self.paused:
+                self.log("match: restarting after finished while paused (clearing pause)")
+                self.paused = False
+            else:
+                self.log("match: restarting after finished")
             self._start_match(self.mode)
 
     def _clear_overlay(self, reason: str) -> None:
@@ -568,7 +705,8 @@ class Server:
                 self.arena.step(1)
                 effects.restore_if_spent(self.arena)
                 self._bot_runtime(self.clock)
-                self._watch_match(self.clock)
+            self._observe(self.clock)
+            self._watch_match(self.clock)
             self.clock += DT
         return self.clock
 
@@ -604,7 +742,7 @@ class Server:
         client = Client(sock, addr)
         self.clients.append(client)
         self.selector.register(sock, selectors.EVENT_READ, client)
-        self.log(f"client {addr[0]}:{addr[1]} connected")
+        self.log(f"client {addr[0]}:{addr[1]} connected (role={client.role})")
 
     def _service(self, client: Client, mask: int) -> None:
         if client.closed:
@@ -695,7 +833,8 @@ class Server:
         if client is self.bridge:
             self.bridge = None
         if not quiet:
-            self.log(f"client {client.addr[0]}:{client.addr[1]} dropped: {why}")
+            self.log(f"client {client.addr[0]}:{client.addr[1]} "
+                     f"(role={client.role}) dropped: {why}")
 
     # -- HTTP + handshake -------------------------------------------------
     def _authorise(self, client: Client, presented) -> bool:
@@ -918,7 +1057,6 @@ class Server:
             reply = {"ok": ok, "cmd": kind, "i": index}
             if not ok:
                 reply = self._control_refusal(command, index)
-                self._log_control_refusal(index, reply)
             else:
                 self._human_drive(index)
             self._reply(client, reply)
@@ -939,10 +1077,12 @@ class Server:
         self._send_text(client, json.dumps(payload, separators=(",", ":")))
 
     # -- roles and the bridge relay ----------------------------------------
-    @staticmethod
-    def _set_role(client: Client, role: str) -> None:
+    def _set_role(self, client: Client, role: str) -> None:
+        changed = client.role != role
         client.role = role
         client.operator = role == ROLE_OPERATOR
+        if changed:
+            self.log(f"client {client.addr[0]}:{client.addr[1]} role={role}")
 
     def _authenticate(self, client: Client, command: dict) -> None:
         """First-frame promotion: ``role: bridge`` or the operator token."""
@@ -1171,46 +1311,44 @@ class Server:
         return {"ok": False, "cmd": command.get("t"), "i": index,
                 "reason": reason, "phase": phase, "turn": turn}
 
-    def _log_control_refusal(self, index: int | None, detail: dict) -> None:
-        """One line per second per tank, so a runaway cannot flood the journal."""
-        now = time.monotonic()
-        key = -1 if index is None else int(index)
-        last = self._control_refused_at.get(key)
-        if last is not None and now - last < CONTROL_REFUSE_LOG_INTERVAL:
-            return
-        self._control_refused_at[key] = now
-        self.log(f"control refused: {detail.get('cmd')} i={detail.get('i')} "
-                 f"reason={detail.get('reason')} phase={detail.get('phase')} "
-                 f"turn={detail.get('turn')}")
+    def _refuse_control(self, command: dict, index, reason: str) -> bool:
+        """One line per refusal: cmd, index, reason and the live phase."""
+        try:
+            phase = self.arena.state().get("phase")
+        except Exception:
+            phase = None
+        self.log(f"control refused: {command.get('t')} i={index} "
+                 f"reason={reason} phase={phase}")
+        return False
 
     def _control(self, command: dict, client: Client | None = None) -> bool:
         """Turn a panel command into the game's own aim/power/fire messages."""
         try:
             index = int(command.get("i"))
         except (TypeError, ValueError):
-            return False
+            return self._refuse_control(command, command.get("i"), "bad-index")
         # A paused match is not stepping: taking a shot now would queue it out
         # of sight, so refuse it and say "paused".
         if self.paused:
-            return False
+            return self._refuse_control(command, index, "paused")
         # A viewer may only steer while no operator has taken the tank over.
         if client is not None and not client.operator and self.takeover is not None:
-            return False
+            return self._refuse_control(command, index, "takeover")
         if client is not None and client.operator and self.takeover is not None \
                 and index != self.takeover:
-            return False
+            return self._refuse_control(command, index, "takeover-other")
         battle = self.arena.battle
         if battle is None or getattr(battle, "world", None) is None:
-            return False
+            return self._refuse_control(command, index, "no-battle")
         current = getattr(battle, "current", None)
         phase = getattr(battle, "phase", None)
         if current is None or current.index != index or phase is None or phase.name != "AIMING":
-            return False
+            return self._refuse_control(command, index, "not-aiming")
         try:
             if battle._control(current) != "remote":
-                return False
-        except Exception:
-            return False
+                return self._refuse_control(command, index, "not-remote")
+        except Exception as exc:
+            return self._refuse_control(command, index, f"error: {exc}")
 
         slot = self.arena._pending.setdefault(index, {"angle": current.angle, "power": current.power})
         angle = _clamp(command.get("a"), slot["angle"], 2.0, 178.0)
@@ -1221,6 +1359,11 @@ class Server:
             self.arena.net.push("fire", index, {"a": angle, "p": power})
         else:
             self.arena.net.push("aim", index, {"a": angle, "p": power})
+        self._last_control[index] = self.clock
+        try:
+            self._control_key[index] = (self.arena.session.round_no, current.index)
+        except Exception:
+            pass
         return True
 
 
