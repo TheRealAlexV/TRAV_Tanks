@@ -123,6 +123,9 @@ export function createBridge(config = {}) {
   // started from the game's own AIMING edge, never from the round announcement.
   let lastAimKey = null;     // `${round}:${turn}` of the last AIMING frame
   let restartEdge = false;   // the next start follows a finished->live edge
+  // The next turn start begins a new match (round 1 after a game restart or a
+  // finished->live edge). Only a new match clears the per-match steal counter.
+  let matchEdge = true;
   let edgeSettled = false;   // a fire settled by the game's own AIMING edge
   const deferred = [];       // control messages waiting for their AIMING frame
   const AIMING_WAIT_MS = 15_000;
@@ -141,10 +144,11 @@ export function createBridge(config = {}) {
     // shot is still waiting for the game's AIMING edge. The edge itself may.
     if (!edge && turn.awaitingEdge) return false;
     if (!seats.roster().some((r) => r.team === team)) return false;   // bots own it
-    const player = turn.start(team);
+    const player = matchEdge ? turn.startMatch(team) : turn.start(team);
     // A team that cannot pay starts nothing: its forfeit shot (if the game takes
     // it) advances the game, and the AIMING edge starts the next team's turn.
     if (!player) return false;
+    matchEdge = false;
     log(`round ${round}: turn on team ${team}${restartEdge ? ' (match restarted)' : ''} → ${player}`);
     restartEdge = false;
     return true;
@@ -475,11 +479,16 @@ export function createBridge(config = {}) {
       // restart must restart the bridge's round state too: key on any round
       // change (including going backwards) and on the finished -> live edge.
       const roundChanged = state.round !== lastRound;
+      const roundWentBack = lastRound !== null && Number(state.round) < Number(lastRound);
       const restarted = roundChanged || (wasFinished && !finishedNow);
+      // A finished->live edge or a round counter that went backwards is a new
+      // match, not just a new round: only that hands back the steals.
+      const newMatch = (wasFinished && !finishedNow) || roundWentBack;
 
       if (lastRound === null) {
         lastRound = state.round;
       } else if (restarted) {
+        if (newMatch) matchEdge = true;
         if (roundChanged) {
           // Observe the round edge: stop the old clock and wait for the new
           // round's own AIMING frame. Without this the engine kept a turn for

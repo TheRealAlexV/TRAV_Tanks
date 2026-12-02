@@ -306,18 +306,23 @@ test('3b. a same-team steal is refused with a reason and no power pin', () => {
   assert.equal(h.eng.steals.size, 0);
 });
 
-test('3c. the three steals are per match and come back on a new match', () => {
+test('3c. the three steals are per match: rounds keep them, a new match returns them', () => {
   const h = makeEngine({
     balances: { p1: 2, villain: 2 }, teams: { p1: 'A', villain: 'B' }, rows: [
       { user_id: 'p1', team: 'A' }, { user_id: 'villain', team: 'B' },
     ],
   });
-  h.eng.start();
+  h.eng.startMatch();
   assert.equal(h.eng.steal('villain'), true);
   assert.equal(h.eng.steal('villain'), true);
   assert.equal(h.eng.steal('villain'), true);
   assert.equal(h.eng.steal('villain'), false, 'the fourth is refused');
-  h.eng.start(); // a new match hands the allowance back
+  // A new round in the same match is not a new match: the overlay promises the
+  // allowance is per match, so the cap must survive roundEnded()/startRound().
+  h.eng.roundEnded();
+  h.eng.startRound();
+  assert.equal(h.eng.steal('villain'), false, 'a round edge keeps the per-match cap');
+  h.eng.startMatch(); // a new match hands the allowance back
   assert.equal(h.eng.steal('villain'), true);
 });
 

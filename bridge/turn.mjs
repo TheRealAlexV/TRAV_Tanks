@@ -118,27 +118,28 @@ export class TurnEngine {
     return Math.max(0, this.deadline - this.now());
   }
 
-  /** Begin the match on `team`. */
+  /** Begin a turn on `team` in the current match. Steals are not touched. */
   start(team = this.cfg.firstTeam) {
     this.passes = 0;
     this.stealing = null;
     this.pendingFire = null;
     this.fireWaitSince = null;
     this.frozenSince = null;
-    // Three steals is a per-MATCH allowance: a new match hands them back, a
-    // new round in the same match does not (see startRound).
-    this.steals.clear();
     return this._beginTurn(team);
   }
 
+  /**
+   * Begin a new match: the three-steal allowance is per MATCH, so only a new
+   * match hands it back. Turn starts must use `start()`.
+   */
+  startMatch(team = this.cfg.firstTeam) {
+    this.steals.clear();
+    return this.start(team);
+  }
+
   /** New round after an elimination. Credits and steals are untouched. */
-  startRound() {
-    this.passes = 0;
-    this.stealing = null;
-    this.pendingFire = null;
-    this.fireWaitSince = null;
-    this.frozenSince = null;
-    return this._beginTurn(this.team ?? this.cfg.firstTeam);
+  startRound(team = this.team ?? this.cfg.firstTeam) {
+    return this.start(team);
   }
 
   /** Operator reset: stop the clock and drop the live turn and the steals. */

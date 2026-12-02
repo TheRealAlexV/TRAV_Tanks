@@ -11,6 +11,7 @@ import { join } from 'node:path';
 
 import * as turnMod from '../turn.mjs';
 import { Ledger } from '../credits.mjs';
+import { Seats } from '../seats.mjs';
 import { open } from '../store.mjs';
 import { CAP, FUTURE_ENCOUNTER_GIFT_ID, STEAL_COINS } from '../config.mjs';
 
@@ -126,12 +127,44 @@ test('1c. a buyer on the acting team is queued for the next opposing turn', () =
 });
 
 test('1d. the per-match cap is a refusal the bridge refunds, never a silent drop', () => {
-  const h = makeEngine({ balances: { bob: 3 }, teams: { bob: 'A', amy: 'B' }, rows: [{ user_id: 'bob', team: 'A' }, { user_id: 'amy', team: 'B' }] });
-  h.eng.start('A');
-  h.eng.steals.set('amy', 3);
-  const paid = h.eng.purchaseSteal('amy', { purchaseId: 'fe-4' });
-  assert.equal(paid.refused, 'limit');
-  assert.equal(h.eng.pendingSteals.size, 0, 'queuing would be a lie: the cap is permanent for the match');
+  const db = freshDb();
+  const store = open(db.path);
+  const ledger = new Ledger(store);
+  // bob holds team A's turns and can pay; amy sits on B and buys the steals.
+  store.putBalance('bob', { coins: 3, likes: 0, seated_at: 1, team: 'A' });
+  store.putBalance('amy', { coins: 0, likes: 0, seated_at: 1, team: 'B' });
+  const seats = new Seats(store);
+  const events = [];
+  const eng = new TurnEngine({
+    ledger,
+    seats,
+    now: () => 0,
+    onCommand: () => true,
+    onEvent: (name, data = {}) => events.push({ name, ...data }),
+  });
+
+  // Buy through the real gift path (applyGift -> purchaseSteal, exactly what
+  // onGift does) on three separate turns. The cap is per MATCH, so a turn
+  // change must not hand the counter back: the fourth purchase is refused.
+  const buy = (n) => {
+    const purchaseId = `fe-4-${n}`;
+    const paid = ledger.applyGift({
+      id: purchaseId, user_id: 'amy', gift_id: FUTURE_ENCOUNTER_GIFT_ID, coins: STEAL_COINS,
+    });
+    assert.equal(paid.purchase, 'steal', 'the gift is the purchase');
+    eng.start('A');                       // the next turn in the same match
+    return eng.purchaseSteal('amy', { purchaseId });
+  };
+
+  for (let n = 1; n <= 3; n += 1) {
+    assert.equal(buy(n).delivered, true, `steal ${n} is delivered on turn ${n}`);
+  }
+  const refused = buy(4);
+  assert.equal(refused.refused, 'limit', 'the counter is per match, not per turn');
+  assert.equal(eng.steals.get('amy'), 3);
+  assert.equal(eng.pendingSteals.size, 0, 'queuing would be a lie: the cap is permanent for the match');
+  store.close();
+  db.cleanup();
 });
 
 test('1e. a queued steal expires on wall clock and emits a refund event', () => {
