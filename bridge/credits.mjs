@@ -27,7 +27,11 @@ export class Ledger {
     this.ffa = ffa === true;
     this.log = log;
     this.seen = new Map(); // bounded LRU of gift event ids
-    this.noId = 0; // gifts credited without a dedupe id (reported, never silent)
+    // Future Encounter ids that are queued/paid but not yet delivered. They are
+    // deliberately NOT in `seen`: the purchase id is consumed only when the
+    // steal is delivered (or refunded), so a bridge restart re-queues it.
+    this.pendingPurchases = new Set();
+    this.noId = 0; // gifts refused because they carried no dedupe id
   }
 
   /** Viewer record, synthesised when never seen. */
@@ -48,34 +52,32 @@ export class Ledger {
    * @returns {{status: 'credited'|'duplicate', ...}}
    */
   applyGift(event) {
-    const mark = this._markSeen(event?.id);
-    if (!mark.fresh) return { status: 'duplicate', user_id: String(event?.user_id) };
+    const userId = String(event?.user_id);
+    // A Future Encounter is a purchase, not a coin deposit: its 1000 coins are
+    // spent on the steal and are deliberately NOT converted into turn credits.
+    // Its id is held in `pendingPurchases` until the steal is delivered.
+    if (Number(event.gift_id) === FUTURE_ENCOUNTER_GIFT_ID) {
+      return { user_id: userId, ...this._applyPurchase(event) };
+    }
 
-    const userId = String(event.user_id);
+    const mark = this._markSeen(event?.id);
+    if (mark.noId) {
+      // No id means the frame cannot be deduped: crediting it lets a re-delivered
+      // frame double-credit. Refuse and say so (the overlay names the viewer).
+      const before = this.get(userId);
+      this.log(`gift_no_id_dropped user=${userId} gift=${event?.gift_id}`);
+      return {
+        status: 'no_id', user_id: userId, team: before.team ?? null, seated: false,
+        added: 0, coins: Number(before.coins ?? 0), turnsLost: 0, dedupe: 'no_id',
+      };
+    }
+    if (!mark.fresh) return { status: 'duplicate', user_id: userId };
+
     const before = this.get(userId);
     const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
     // A re-priced gift is a signal, not a crash: report it once per id.
     checkGiftDiamonds(event.gift_id, event.diamond_count, this.log);
-    const dedupe = mark.noId ? 'no_id' : 'ok';
-
-    // A Future Encounter is a purchase, not a coin deposit: its 1000 coins are
-    // spent on the steal and are deliberately NOT converted into turn credits.
-    // That is the chosen half of the fix: keying the steal on `coins === 1000`
-    // let the same coins both buy a steal and bank 10 credits.
-    if (Number(event.gift_id) === FUTURE_ENCOUNTER_GIFT_ID) {
-      if (giftCoins < STEAL_COINS) {
-        this.log(`future_encounter_refused user=${userId} coins=${giftCoins} price=${STEAL_COINS}`);
-        return {
-          status: 'credited', user_id: userId, team: before.team ?? null, seated: false,
-          added: 0, coins: before.coins, turnsLost: 0, dedupe, purchase: null,
-        };
-      }
-      this.log(`future_encounter_purchase user=${userId} price=${STEAL_COINS} coins_unbanked=${STEAL_COINS}`);
-      return {
-        status: 'credited', user_id: userId, team: before.team ?? null, seated: false,
-        added: 0, coins: before.coins, turnsLost: 0, dedupe, purchase: 'steal',
-      };
-    }
+    const dedupe = 'ok';
 
     let seated = false;
     let delta;
@@ -148,6 +150,92 @@ export class Ledger {
   }
 
   /**
+   * A Future Encounter purchase. The id is NOT consumed here: the steal may be
+   * refused because no turn is live, the buyer is unseated, it is their own
+   * team's turn, or the per-match cap is reached. The bridge queues it on the
+   * engine and calls ``confirmPurchase`` only when it is delivered or refunded,
+   * so a crash between the two cannot eat a paid id.
+   */
+  _applyPurchase(event) {
+    const userId = String(event.user_id);
+    const before = this.get(userId);
+    checkGiftDiamonds(event.gift_id, event.diamond_count, this.log);
+
+    const rawId = event.id;
+    if (rawId === undefined || rawId === null || rawId === '') {
+      this.noId += 1;
+      this.log(`future_encounter_no_id user=${userId} (cannot verify or dedupe)`);
+      return {
+        status: 'no_id', team: before.team ?? null, seated: false,
+        added: 0, coins: before.coins, turnsLost: 0, dedupe: 'no_id', purchase: null,
+      };
+    }
+    const key = String(rawId);
+    if (this.seen.has(key) || this.pendingPurchases.has(key)) return { status: 'duplicate' };
+
+    const recent = this._recentGifts();
+    const at = recent.get(key);
+    if (at != null && Date.now() - Number(at) < DEDUPE_TTL_MS) {
+      this.seen.set(key, true);
+      return { status: 'duplicate' };
+    }
+
+    const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
+    if (giftCoins < STEAL_COINS) {
+      // An underpaid Future Encounter is refused, and its id is consumed: this
+      // frame must never be retried into a steal, nor refunded as one.
+      this._markSeen(key);
+      this.log(`future_encounter_refused user=${userId} coins=${giftCoins} price=${STEAL_COINS}`);
+      return {
+        status: 'credited', team: before.team ?? null, seated: false,
+        added: 0, coins: before.coins, turnsLost: 0, dedupe: 'ok', purchase: null,
+      };
+    }
+
+    this.pendingPurchases.add(key);
+    while (this.pendingPurchases.size > DEDUPE_LRU_SIZE) {
+      this.pendingPurchases.delete(this.pendingPurchases.values().next().value);
+    }
+    this.log(`future_encounter_purchase user=${userId} price=${STEAL_COINS} coins_unbanked=${STEAL_COINS} id=${key}`);
+    return {
+      status: 'credited', team: before.team ?? null, seated: false,
+      added: 0, coins: before.coins, turnsLost: 0, dedupe: 'ok',
+      purchase: 'steal', purchaseId: key,
+    };
+  }
+
+  /** The steal landed (or was refunded): the paid id is now spent. */
+  confirmPurchase(id) {
+    if (id === undefined || id === null || id === '') return false;
+    const key = String(id);
+    this.pendingPurchases.delete(key);
+    if (!this.seen.has(key)) this._markSeen(key);
+    return true;
+  }
+
+  /**
+   * A paid steal that expired (or can never be used) is refunded as turn
+   * credits, never silently dropped. `cap` is the most any gift can bank, so
+   * this is exactly what the same 1000 coins would have granted.
+   */
+  refundSteal(userId, coins = this.cap) {
+    const id = String(userId);
+    const before = this.get(id);
+    const wanted = Number(before.coins ?? 0) + Math.max(0, Math.trunc(Number(coins) || 0));
+    const banked = clampCap(wanted, this.cap);
+    let seated = false;
+    if (!before.team && banked >= 1) {
+      this.seats.join(id);
+      seated = true;
+    }
+    const row = this.get(id);
+    const added = Math.max(0, banked - Number(before.coins ?? 0));
+    this.store.putBalance(id, { ...row, coins: banked });
+    this.log(`steal_refunded user=${id} turns=${added} banked=${banked}`);
+    return { user_id: id, added, coins: banked, seated };
+  }
+
+  /**
    * Add like credits (Free For All). 1 like = 1 credit, capped like coins.
    *
    * FFA only: in normal mode a like buys no seat and no credit. It still feeds
@@ -216,13 +304,13 @@ export class Ledger {
   /**
    * True while the id is new; false for a duplicate. Dedupe survives a bridge
    * restart through a short-TTL key in `meta`, so a re-delivered gift after the
-   * automatic restart is not credited twice. A missing id cannot be deduped:
-   * it is credited but reported (`noId`), never silently ignored.
+   * automatic restart is not credited twice. A missing id cannot be deduped,
+   * so it is refused rather than credited twice on a re-delivered frame.
    */
   _markSeen(id) {
     if (id === undefined || id === null || id === '') {
       this.noId += 1;
-      return { fresh: true, noId: true };
+      return { fresh: false, noId: true };
     }
     const key = String(id);
     if (this.seen.has(key)) return { fresh: false, noId: false };

@@ -74,6 +74,7 @@ export function normaliseEvent(env, { streamId = '*' } = {}) {
         ...base,
         giftId: data.gift_id ?? null,
         giftName: data.gift_name ?? null,
+        diamondCount: price,
         coins: price * repeat,
         repeat,
         repeatEnd: data.repeat_end === true,

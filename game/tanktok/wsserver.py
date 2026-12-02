@@ -127,9 +127,11 @@ REFUSE_LOG_INTERVAL = 5.0     # seconds between log lines for the same refusal
 # rest are counted and summarised in one rollup when the window closes.
 REFUSAL_LOG_INTERVAL = 1.0
 # A benched tank that produced no accepted control for this long is abandoned,
-# not slow. Longer than the bridge's own turn (30s, 60s with Roses) so this only
-# catches a dead bridge, never a human still aiming.
-STALL_BOUND = float(os.environ.get("TANKTOK_STALL_BOUND", "30"))
+# not slow. The bridge's own turn is 30s (MAX_TURN_MS), rose-extendable to 60s,
+# so this must stay above that plus margin: a viewer who pays for Roses and then
+# thinks for 35s must not be botted while their clock is still running. At 90s
+# this is a genuine last resort for a dead bridge, not the primary turn breaker.
+STALL_BOUND = float(os.environ.get("TANKTOK_STALL_BOUND", "90"))
 # How long a result/interlude screen may sit before the journal names it.
 IDLE_LOG_DELAY = float(os.environ.get("TANKTOK_IDLE_LOG_DELAY", "15"))
 
@@ -207,6 +209,7 @@ class Server:
             opauth.scrub(str(text), self.token), self.bridge_token)))
         self.paused = False
         self.takeover: int | None = None   # tank index the operator drives directly
+        self.takeover_owner: Client | None = None  # operator socket that set it
         self.bridge: Client | None = None  # the authenticated bridge socket
         self._control_seq = 0
         self._pending: dict[int, dict] = {}
@@ -391,6 +394,7 @@ class Server:
         if self.takeover is not None:
             self.log(f"takeover: cleared on match start (tank {self.takeover})")
             self.takeover = None
+            self.takeover_owner = None
         self.mode = mode
         self.arena.start(mode)
         # ``start`` stages its scene behind a fade; land it now, while this thread
@@ -861,6 +865,17 @@ class Server:
             pass
         if client is self.bridge:
             self.bridge = None
+        # Takeover freezes the bridge clock and the stall watchdog ignores the
+        # tank, so an operator who closes the console used to leave the arena in
+        # AIMING for the rest of the match. Release it with the socket that set it.
+        if self.takeover is not None and (
+            client is self.takeover_owner
+            or (self.takeover_owner is None and client.role == ROLE_OPERATOR)
+        ):
+            tank = self.takeover
+            self.takeover = None
+            self.takeover_owner = None
+            self.log(f"takeover: released on operator socket drop (tank {tank})")
         if not quiet:
             self.log(f"client {client.addr[0]}:{client.addr[1]} "
                      f"(role={client.role}) dropped: {why}")
@@ -1132,7 +1147,7 @@ class Server:
         elif kind in CONTROL_COMMANDS:
             self._relay_control(client, kind, command)
         elif kind in ("pause", "resume", "takeover", "release", "inject", "mode"):
-            self._reply(client, self._operate(kind, command))
+            self._reply(client, self._operate(client, kind, command))
 
     def _reply(self, client: Client, payload: dict) -> None:
         self._send_text(client, json.dumps(payload, separators=(",", ":")))
@@ -1226,7 +1241,7 @@ class Server:
                                      "cmd": entry["cmd"]})
 
     # -- console commands ---------------------------------------------------
-    def _operate(self, kind: str, command: dict) -> dict:
+    def _operate(self, client: Client, kind: str, command: dict) -> dict:
         if kind == "pause":
             self.paused = True
             return {"ok": True, "paused": True}
@@ -1238,10 +1253,12 @@ class Server:
             if index is None:
                 return {"ok": False, "reason": "bad-args"}
             self.takeover = index
+            self.takeover_owner = client
             self._human_drive(index)
             return {"ok": True, "takeover": index}
         if kind == "release":
             self.takeover = None
+            self.takeover_owner = None
             return {"ok": True, "takeover": None}
         if kind == "inject":
             return self._inject(command)
@@ -1325,6 +1342,7 @@ class Server:
         except (ValueError, RuntimeError) as exc:
             return {"ok": False, "reason": f"start-failed: {exc}"}
         self.takeover = None
+        self.takeover_owner = None
         return {"ok": True, "mode": value, "restarted": True}
 
     def _effect(self, command: dict) -> dict:

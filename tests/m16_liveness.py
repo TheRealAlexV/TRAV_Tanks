@@ -19,6 +19,7 @@ Exit 0 on success.
 """
 from __future__ import annotations
 
+import socket
 import sys
 from pathlib import Path
 
@@ -276,11 +277,55 @@ def test_paused_result_restarts():
     finally:
         server.arena.close()
 
+# -- 6. the game watchdog is a last resort, above a rose-extended turn ------
+def test_stall_bound_allows_roses():
+    print("\n6. a rose-extended (35s+) human turn is not botted")
+    from tanktok.wsserver import STALL_BOUND
+    check("the default bound clears the bridge's 60s rose-extended turn",
+          STALL_BOUND >= 90, f"STALL_BOUND={STALL_BOUND}")
+    server, _arena, logs = build()
+    try:
+        check("a turn comes up",
+              advance_until(server, lambda: server.state_payload()["phase"] == "AIMING", 20))
+        index = server.state_payload()["turn"]
+        server._human_drive(index)
+        check("the human's aim benched the bot", not server._bot_attached[index])
+        server.advance(35.0)               # paid 5 Roses, still thinking
+        check("no bot takeover at 35s", not stalling(logs), repr(stalling(logs)))
+        check("the human keeps the tank", not server._bot_attached[index])
+    finally:
+        server.arena.close()
+
+# -- 7. an operator socket drop releases takeover ---------------------------
+def test_operator_drop_releases_takeover():
+    print("\n7. closing the operator console releases takeover")
+    server, _arena, logs = build()
+    left, right = socket.socketpair()
+    try:
+        client = Client(left, ("127.0.0.1", 65001))
+        server._set_role(client, "operator")
+        server.clients.append(client)
+        check("takeover accepted",
+              server._operate(client, "takeover", {"i": 0}).get("ok") is True)
+        check("takeover is held", server.takeover == 0)
+        server._drop(client, "operator closed the console")
+        check("takeover released with the socket", server.takeover is None)
+        check("the log names the tank",
+              any("released on operator socket drop (tank 0)" in line for line in logs),
+              repr(logs[-4:]))
+    finally:
+        try:
+            right.close()
+        except OSError:
+            pass
+        server.arena.close()
+
 def main() -> int:
     print("M16 liveness")
     for test in (test_bridge_death_recovers, test_quiet_cases, test_single_mode_recovers,
                  test_refusal_throttle, test_full_frame_first, test_takeover_cleared,
-                 test_paused_result_restarts):
+                 test_paused_result_restarts, test_stall_bound_allows_roses,
+                 test_operator_drop_releases_takeover):
         test()
     print(f"\nOK: {len(CHECKS)} checks")
     return 0

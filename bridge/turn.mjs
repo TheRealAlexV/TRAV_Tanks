@@ -16,6 +16,8 @@ export const ROSE_MS = 2_000;
 export const PASS_LIMIT = 3;
 /** Steals a player may spend per match. */
 export const MAX_STEALS = 3;
+/** How long a paid Future Encounter may wait for the buyer's next usable turn. */
+export const PENDING_STEAL_MS = 180_000;
 /** Power forced on an enemy tank during a steal. */
 export const FORCED_POWER = 100;
 /** The forfeit shot: straight down, minimum power. */
@@ -58,6 +60,7 @@ export class TurnEngine {
       roseMs: ROSE_MS,
       passLimit: PASS_LIMIT,
       maxSteals: MAX_STEALS,
+      pendingStealMs: PENDING_STEAL_MS,
       currency: 'coins',
       firstTeam: 'A',
       stallMarginMs: STALL_MARGIN_MS,
@@ -95,6 +98,11 @@ export class TurnEngine {
 
     this.passes = 0; // consecutive timeouts
     this.steals = new Map(); // player id -> steals spent this match
+    // Paid Future Encounters waiting for a usable turn. Map id -> {purchaseId,
+    // at, expiresAt, reason}. Never cleared on a refusal: the bridge refunds it
+    // when `steal_expired` fires.
+    this.pendingSteals = new Map();
+    this.lastStealRefusal = null;
     this.ignored = 0; // chat from non-controlling viewers
     this.nonce = 0;
   }
@@ -135,6 +143,7 @@ export class TurnEngine {
 
   /** Operator reset: stop the clock and drop the live turn and the steals. */
   reset() {
+    for (const id of [...this.pendingSteals.keys()]) this._expirePendingSteal(id, 'reset');
     this.running = false;
     this.deadline = null;
     this.turnStartedAt = null;
@@ -181,6 +190,9 @@ export class TurnEngine {
     const connected = opts.connected !== false;
     const stateAt = opts.stateAt ?? null;
     this.gate = { connected, stateAt };
+    // Expiry is wall-clock, not playable-time: a paused or dead bridge must not
+    // keep a paid steal alive forever.
+    this._expirePendingSteals(now);
 
     const frozen = this._frozenReason(state, now, connected, stateAt);
     if (frozen) {
@@ -345,7 +357,7 @@ export class TurnEngine {
     if (team === this.team) return this._refuseSteal(id, 'same_team');
     // A controller who cannot pay for a turn must never take one: that is the
     // dead state (an actor who cannot shoot) the watchdog exists to undo.
-    if (!purchase && this.ledger.balance?.(id, this.cfg.currency) < 1) {
+    if (!purchase && this.ledger.balance?.(id, this.turnCurrency) < 1) {
       return this._refuseSteal(id, 'broke');
     }
 
@@ -353,6 +365,7 @@ export class TurnEngine {
 
     this.steals.set(id, (this.steals.get(id) ?? 0) + 1);
     this.stealing = { stealer: id, lockedPower };
+    this.lastStealRefusal = null;
 
     const tank = TANK[this.team];
     this.onCommand(tank, { t: 'power', i: tank, p: lockedPower });
@@ -368,8 +381,71 @@ export class TurnEngine {
   // --- internals -----------------------------------------------------------
 
   _refuseSteal(id, reason) {
+    this.lastStealRefusal = reason;
     this.onEvent('steal_refused', { player: id, reason });
     return false;
+  }
+
+  /**
+   * Spend a Future Encounter that was already paid for.
+   *
+   * A gift can land between turns, from an unseated viewer, on the acting
+   * team's own turn, or at the per-match cap. The first three are temporary:
+   * the purchase is queued and fires on the buyer's next usable turn. The cap
+   * is permanent for the match, so the bridge refunds it at once.
+   * @param {string} stealerId
+   * @param {{purchaseId?: string|null}} [opts]
+   * @returns {{delivered?: true, queued?: true, refused?: string, purchaseId?: string|null}}
+   */
+  purchaseSteal(stealerId, { purchaseId = null } = {}) {
+    const id = String(stealerId);
+    if (this.pendingSteals.has(id)) return { queued: true, purchaseId };
+    if (this.steal(id, { purchase: true })) return { delivered: true, purchaseId };
+    const reason = this.lastStealRefusal;
+    if (reason === 'limit') return { refused: reason, purchaseId };
+
+    const expiresAt = this.now() + this.cfg.pendingStealMs;
+    this.pendingSteals.set(id, { purchaseId, at: this.now(), expiresAt, reason });
+    this.onEvent('steal_queued', { player: id, purchaseId, reason, expiresAt });
+    return { queued: true, purchaseId, expiresAt };
+  }
+
+  /** Fire queued steals whose buyer can act on the turn that just began. */
+  _applyPendingSteals(team) {
+    if (!this.pendingSteals.size) return;
+    const now = this.now();
+    for (const [id, pending] of [...this.pendingSteals]) {
+      if (now >= pending.expiresAt) {
+        this._expirePendingSteal(id, 'expired');
+        continue;
+      }
+      const buyerTeam = this.ledger.get?.(id)?.team ?? null;
+      // Unseated: wait (the refund seats them if it expires). Their own team's
+      // turn cannot be hijacked; the next opposing turn is their window.
+      if (!buyerTeam || buyerTeam === team) continue;
+      if ((this.steals.get(id) ?? 0) >= this.cfg.maxSteals) {
+        this._expirePendingSteal(id, 'limit');
+        continue;
+      }
+      if (this.steal(id, { purchase: true })) {
+        this.pendingSteals.delete(id);
+        this.onEvent('steal_delivered', { player: id, purchaseId: pending.purchaseId, team });
+      }
+    }
+  }
+
+  _expirePendingSteals(now) {
+    if (!this.pendingSteals.size) return;
+    for (const [id, pending] of [...this.pendingSteals]) {
+      if (now >= pending.expiresAt) this._expirePendingSteal(id, 'expired');
+    }
+  }
+
+  _expirePendingSteal(id, reason) {
+    const pending = this.pendingSteals.get(id);
+    if (!pending) return;
+    this.pendingSteals.delete(id);
+    this.onEvent('steal_expired', { player: id, purchaseId: pending.purchaseId, reason });
   }
 
   _nonce() {
@@ -418,6 +494,9 @@ export class TurnEngine {
     this.turnStartedAt = this.now();
     this.deadline = this.turnStartedAt + this.turnMs;
     this.onEvent('turn_started', { player: this.player, team, deadline: this.deadline });
+    // A paid steal queued from a previous turn fires the moment this turn can
+    // use it (the buyer's next opposing turn), never silently later.
+    this._applyPendingSteals(team);
     return this.player;
   }
 
@@ -478,7 +557,7 @@ export class TurnEngine {
         this.stalled = null;
         this.stallSince = key === null ? null : this.now();
         this.onEvent('fire_confirmed_by_state', { player: shot.player, key });
-        this._settleFire(true, shot, { advance: false });
+        this._settleFire(true, shot, { advance: false, edge: true });
         return;
       }
     }
@@ -650,7 +729,7 @@ export class TurnEngine {
   }
 
   /** Apply a fire result. A refused shot costs nothing and keeps the turn. */
-  _settleFire(ok, shot, { advance = true } = {}) {
+  _settleFire(ok, shot, { advance = true, edge = false } = {}) {
     const { player, team, wasStealing } = shot;
     if (!ok) {
       this.onEvent('fire_refused', { player, team });
@@ -665,7 +744,7 @@ export class TurnEngine {
     this.fireWaitSince = null;
     this.running = false;
     this.deadline = null;
-    this.onEvent('turn_ended', { reason: 'fire', player, team });
+    this.onEvent('turn_ended', { reason: 'fire', player, team, edge });
     // The game's AIMING edge starts the next turn (index.mjs), not this ack:
     // the ack fires on enqueue, seconds before the next tank is aimable.
     if (advance) this._beginTurn(other(team));
@@ -697,6 +776,13 @@ export class TurnEngine {
     this.turnMs = 0;
     this.onEvent('turn_ended', { reason: 'fire_unconfirmed', player: shot.player, team: shot.team });
     this.onEvent('charge_skipped', { user: shot.player, key: shot.key, reason: 'unconfirmed', at: now });
+    // Dropping the turn here left the arena in AIMING until the game's own
+    // watchdog (or the next round) moved it: up to a full dead turn on stream.
+    // Send the forfeit the timeout path uses; if the game already advanced it
+    // refuses harmlessly and the AIMING edge starts the next turn.
+    if (this.state?.phase === 'AIMING') {
+      this._settle(this._afterForfeit(shot.team, this._forfeit(TANK[shot.team])));
+    }
   }
 
   _timeout() {
@@ -708,12 +794,9 @@ export class TurnEngine {
     // HARD RULE: a timeout never spends a credit whose preceding state was
     // paused, stale, disconnected, under operator takeover, unowned, or for a
     // team the game is not aiming at. Those turns were not playable.
-    const frozen = this._frozenReason(this.state, now, this.gate.connected, this.gate.stateAt);
-    if (frozen) {
-      this.onEvent('timeout_deferred', { team, reason: frozen });
-      if (this.deadline != null) this.deadline = now + this.cfg.turnMs;
-      return;
-    }
+    // (The frozen check lives in tick(), which returns before this call; there
+    // is deliberately no deadline-extension branch here: moving `deadline`
+    // without `turnStartedAt` lets roses() recompute the clock backwards.)
     const aimTeam = this._aimingTeam();
     if (this.state && (aimTeam === null || aimTeam !== this.team)) {
       this.onEvent('timeout_deferred', {

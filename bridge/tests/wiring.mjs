@@ -166,7 +166,7 @@ async function setup() {
   game.stdout.on('data', (buf) => (gameLog += buf.toString()));
   game.stderr.on('data', (buf) => (gameLog += buf.toString()));
 
-  const ctx = { dir, tikbox, game, gamePort, gameLog: () => gameLog, bridge: null, cmds: [], overlays: [], closed: false };
+  const ctx = { dir, tikbox, game, gamePort, gameLog: () => gameLog, bridge: null, cmds: [], overlays: [], logs: [], closed: false };
 
   try {
     await waitPort(gamePort);
@@ -177,7 +177,10 @@ async function setup() {
       gameUrl: `ws://127.0.0.1:${gamePort}/game`,
       dbPath: join(dir, 'tanktok.db'),
       bridgeToken,
-      log: process.env.TANKTOK_DEBUG ? (line) => console.error('[bridge]', line) : () => {},
+      log: (line) => {
+        ctx.logs.push(line);
+        if (process.env.TANKTOK_DEBUG) console.error('[bridge]', line);
+      },
     });
     ctx.bridge.events.on('overlay', (payload) => ctx.overlays.push(payload));
 
@@ -356,6 +359,12 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
       gift('bob', { id: FUTURE_ENCOUNTER_GIFT_ID, coins: 1000 });
       await waitFor(() => refused.some((r) => r.reason === 'limit'), { label: 'fourth steal refused' });
       assert.equal(bridge.turn.steals.get('bob'), 3);
+      // The paying viewer sees the refusal/refund, not just the operator log.
+      await waitFor(
+        () => ctx.overlays.some((o) =>
+          o.notice?.for === 'bob' && /steals are already used/.test(o.notice.text)),
+        { label: 'refund notice on the overlay' }
+      );
     });
   } finally {
     if (ctx) await teardown(ctx);
@@ -451,6 +460,128 @@ test('M5c: Free For All is a real toggle: likes buy seats and turns, coins untou
       { label: 'special round on 1000 likes' });
   } finally {
     panel?.close();
+    if (ctx) await teardown(ctx);
+  }
+});
+
+// --- re-review regressions -------------------------------------------------
+
+test('M5e. a fire acked only by the AIMING edge still starts that turn', async () => {
+  let ctx = null;
+  try {
+    ctx = await setup();
+    const { bridge, tikbox } = ctx;
+    const send = (env) => tikbox.send(env);
+    let seq = 0;
+    const gift = (userId, { id = 5655, coins = 1 } = {}) =>
+      send({
+        id: `m5e-gift-${++seq}`, event_type: 'gift', timestamp: Date.now() / 1000,
+        user_id: userId, username: userId, display_name: userId, profile_picture_url: null,
+        data: { gift_id: id, gift_name: 'Gift', diamond_count: coins, repeat_count: 1,
+          combo_count: 1, repeat_end: false, gift_type: 1, icon_url: null },
+        is_simulated: false, stream_id: STREAM,
+      });
+    const chat = (userId, text) =>
+      send({
+        id: `m5e-chat-${++seq}`, event_type: 'chat', timestamp: Date.now() / 1000,
+        user_id: userId, username: userId, display_name: userId, profile_picture_url: null,
+        data: { comment: text, is_command: false, command: null, command_args: null },
+        is_simulated: false, stream_id: STREAM,
+      });
+
+    gift('p1', { coins: 3 });
+    const actor = await waitFor(() => (bridge.turn.running ? bridge.turn.controller() : null),
+      { label: 'first turn started' });
+    const other = actor === 'p1' ? 'p2' : 'p1';
+    gift(other, { coins: 3 });
+    await waitFor(() => bridge.seats.roster().some((r) => r.user_id === other), { label: 'second seat' });
+
+    // Forward the shot but swallow its ack: the engine can only learn the shot
+    // landed from the game's state frame, exactly the live lost-ack case.
+    const real = bridge.game.command.bind(bridge.game);
+    let held = false;
+    bridge.game.command = (msg) => {
+      const res = real(msg);
+      if (msg.t === 'fire' && !held) { held = true; return new Promise(() => {}); }
+      return res;
+    };
+    // Hold the engine's tick as well as the ack: the bug needs the next AIMING
+    // frame consumed while the engine still holds the fire, before any pump
+    // beat can settle it from the INTERLUDE frame. This is that race, forced.
+    const realTick = bridge.turn.tick.bind(bridge.turn);
+    let paused = true;
+    bridge.turn.tick = (...args) => (paused ? false : realTick(...args));
+    const keyOf = (s) => `${s.round}:${s.turn}`;
+    const beforeKey = keyOf(bridge.game.state);
+    chat(actor, 'fire');
+    await waitFor(() => held, { label: 'fire forwarded with a held ack' });
+    await waitFor(
+      () => bridge.game.state?.phase === 'AIMING' && keyOf(bridge.game.state) !== beforeKey,
+      { timeout: 8000, label: 'next AIMING edge while the fire is still held' }
+    );
+    paused = false;                        // now let the settle happen
+    const controller = await waitFor(
+      () => (bridge.turn.running && bridge.turn.controller() === other ? bridge.turn.controller() : null),
+      { timeout: 8000, label: 'the next turn start the bridge owes the viewer' }
+    );
+    assert.equal(controller, other, 'the bridge started the new turn, not the re-attached bot');
+  } finally {
+    if (ctx) await teardown(ctx);
+  }
+});
+
+test('M5f. a real diamond_count reaches the catalogue check', async () => {
+  let ctx = null;
+  try {
+    ctx = await setup();
+    const send = (env) => ctx.tikbox.send(env);
+    send({
+      id: 'm5f-mismatch', event_type: 'gift', timestamp: Date.now() / 1000,
+      user_id: 'priced', username: 'priced', display_name: 'priced', profile_picture_url: null,
+      // Heart Me Flex 10802 is 99 diamonds in the snapshot; a 5-diamond frame
+      // must warn. A dedicated id keeps the once-per-id guard from other tests.
+      data: { gift_id: 10802, gift_name: 'Heart Me Flex', diamond_count: 5, repeat_count: 1,
+        combo_count: 1, repeat_end: false, gift_type: 1, icon_url: null },
+      is_simulated: false, stream_id: STREAM,
+    });
+    await waitFor(() => ctx.logs.some((l) => l.includes('disagrees with snapshot')),
+      { label: 'diamond mismatch reaches checkGiftDiamonds' });
+  } finally {
+    if (ctx) await teardown(ctx);
+  }
+});
+
+test('M5g. a capped gift and a queued steal speak to the paying viewer', async () => {
+  let ctx = null;
+  try {
+    ctx = await setup();
+    const send = (env) => ctx.tikbox.send(env);
+    let seq = 0;
+    const gift = (userId, { id = 5655, coins = 1 } = {}) =>
+      send({
+        id: `m5g-gift-${++seq}`, event_type: 'gift', timestamp: Date.now() / 1000,
+        user_id: userId, username: userId, display_name: userId, profile_picture_url: null,
+        data: { gift_id: id, gift_name: 'Gift', diamond_count: coins, repeat_count: 1,
+          combo_count: 1, repeat_end: false, gift_type: 1, icon_url: null },
+        is_simulated: false, stream_id: STREAM,
+      });
+
+    gift('capped-gift', { coins: 3 });
+    gift('capped-gift', { coins: 300 });   // 100 turns wanted, the cap keeps 10
+    const capped = await waitFor(
+      () => ctx.overlays.slice().reverse().find((o) =>
+        o.notice?.for === 'capped-gift' && /bank is full/.test(o.notice.text)),
+      { label: 'capped gift notice' }
+    );
+    assert.match(capped.notice.text, /@capped-gift/, 'the line addresses that viewer');
+
+    gift('queued-steal', { id: FUTURE_ENCOUNTER_GIFT_ID, coins: 1500 });
+    await waitFor(
+      () => ctx.overlays.some((o) =>
+        o.notice?.for === 'queued-steal' && /queued/.test(o.notice.text)),
+      { label: 'queued steal notice' }
+    );
+  } finally {
     if (ctx) await teardown(ctx);
   }
 });

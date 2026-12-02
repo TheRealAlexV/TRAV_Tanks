@@ -123,6 +123,7 @@ export function createBridge(config = {}) {
   // started from the game's own AIMING edge, never from the round announcement.
   let lastAimKey = null;     // `${round}:${turn}` of the last AIMING frame
   let restartEdge = false;   // the next start follows a finished->live edge
+  let edgeSettled = false;   // a fire settled by the game's own AIMING edge
   const deferred = [];       // control messages waiting for their AIMING frame
   const AIMING_WAIT_MS = 15_000;
 
@@ -282,6 +283,20 @@ export function createBridge(config = {}) {
         );
       } else if (name === 'charge_skipped') {
         log(`charge_skipped user=${payload.user} turn=${payload.key ?? ''} reason=${payload.reason}`);
+        notice(payload.user, 'your shot was not confirmed, so that turn was released without charge.');
+      } else if (name === 'turn_ended' && payload?.edge) {
+        edgeSettled = true;
+      } else if (name === 'steal_queued') {
+        notice(
+          payload.player,
+          'your Future Encounter is queued: it fires on your next turn (within 3 minutes);' +
+            ' if it cannot, those turn credits are refunded.'
+        );
+      } else if (name === 'steal_delivered') {
+        ledger.confirmPurchase(payload.purchaseId);
+        notice(payload.player, 'your queued Future Encounter steal is live now.');
+      } else if (name === 'steal_expired') {
+        refundPurchase(payload.player, payload.purchaseId, payload.reason);
       } else if (name === 'turn_desync') {
         log(`turn_desync turn=${payload.key} engine=${payload.team} game=${payload.aiming}`);
       } else if (name === 'clock_frozen') {
@@ -519,6 +534,35 @@ export function createBridge(config = {}) {
   // beat regardless of dedupe: a client that missed a frame recovers within 2s.
   const OVERLAY_HEARTBEAT_MS = 2000;
   let closing = false; // late acks must not touch a finalized store
+
+  // A short line on the viewer overlay for a paying viewer's outcome. Public
+  // channel by design: it names the viewer rather than opening a second socket.
+  let noticeState = null;
+  function notice(userId, text, ms = 8000) {
+    if (userId == null || !text) return;
+    const id = String(userId);
+    const name = nameCache.get(id) || id;
+    noticeState = { for: id, text: `@${name} ${text}`, until: Date.now() + ms };
+    log(`notice ${id}: ${text}`);
+  }
+
+  /** Refund a paid steal that cannot be used and consume its id exactly once. */
+  function refundPurchase(userId, purchaseId, reason) {
+    const refund = ledger.refundSteal(userId);
+    ledger.confirmPurchase(purchaseId);
+    log(`steal_refunded user=${userId} reason=${reason} turns=${refund.added}`);
+    const tail = refund.added > 0
+      ? `${refund.added} turn credit(s) refunded instead.`
+      : 'your bank was already full, so no turn credits could be added; ask the operator for a credit.';
+    notice(
+      userId,
+      reason === 'limit'
+        ? `all three steals are already used this match; ${tail}`
+        : `your queued steal could not be used; ${tail}`
+    );
+    return refund;
+  }
+
   function buildOverlayPayload() {
     /* The page needs this to measure the offset between its own clock and the
      * server's. Every payload carries it, turn or not, so the offset is known
@@ -529,6 +573,9 @@ export function createBridge(config = {}) {
     // in FFA the number beside a viewer is likes, not coins.
     payload.ffa = state.ffa;
     payload.currency = state.ffa ? 'likes' : 'coins';
+    payload.notice = noticeState && Date.now() < noticeState.until
+      ? { for: noticeState.for, text: noticeState.text }
+      : null;
 
     // 1. Viewers roster
     const roster = seats.roster();
@@ -690,16 +737,25 @@ export function createBridge(config = {}) {
       user_id: ev.userId,
       gift_id: ev.giftId,
       coins: ev.coins,
+      // TikBox sends `data.diamond_count` (per unit); the normaliser keeps it
+      // so the catalogue cross-check is live, not a test-only branch.
+      diamond_count: ev.diamondCount,
     });
     if (res.status === 'duplicate') return;
+    const who = ev.displayName ?? ev.userId;
 
-    if (res.dedupe === 'no_id') {
-      log(`gift_no_id user=${ev.userId} gift=${ev.giftId} (cannot dedupe without an event id)`);
+    if (res.status === 'no_id') {
+      log(`gift_no_id user=${ev.userId} gift=${ev.giftId} (refused: cannot dedupe without an event id)`);
+      notice(ev.userId, 'that gift had no event id, so it could not be verified and was not credited.');
+      return;
     }
-    const capped = res.turnsLost ? ` (capped: -${res.turnsLost} turn(s))` : '';
+    if (res.turnsLost) {
+      notice(ev.userId, `the bank is full: ${res.turnsLost} turn(s) from that gift could not be kept.`);
+    }
     log(
       `gift ${ev.giftName ?? ev.giftId} x${ev.repeat} from ${ev.displayName ?? ev.userId}` +
-        ` -> ${res.added} turn(s), ${res.coins} banked, team ${res.team}${res.seated ? ' (new)' : ''}${capped}`
+        ` -> ${res.added} turn(s), ${res.coins} banked, team ${res.team}${res.seated ? ' (new)' : ''}` +
+        (res.turnsLost ? ` (capped: -${res.turnsLost} turn(s))` : '')
     );
     events.emit('gift', { ev, res });
     noteFollow(ev);
@@ -712,13 +768,21 @@ export function createBridge(config = {}) {
       if (added) log(`roses: +${added}ms for ${ev.displayName ?? ev.userId}`);
     }
     if (Number(ev.giftId) === FUTURE_ENCOUNTER_GIFT_ID) {
-      // The gift itself is the purchase; applyGift already consumed its coins
-      // instead of banking them as turns. `purchase: true` only says the price
-      // is paid; the steal still refuses a teammate as the target.
+      // The gift itself is the purchase; applyGift holds the id until the steal
+      // is delivered or refunded. `purchase: true` only says the price is paid;
+      // the steal still refuses a teammate as the target.
       if (res.purchase !== 'steal') {
-        log(`steal refused: ${ev.displayName ?? ev.userId} (Future Encounter underpaid)`);
-      } else if (!turn.steal(ev.userId, { purchase: true })) {
-        log(`steal refused: ${ev.displayName ?? ev.userId}`);
+        log(`steal refused: ${who} (Future Encounter underpaid)`);
+        notice(ev.userId, 'your Future Encounter was under the steal price; nothing was charged or stolen.');
+      } else {
+        const verdict = turn.purchaseSteal(ev.userId, { purchaseId: res.purchaseId });
+        if (verdict.delivered) {
+          ledger.confirmPurchase(res.purchaseId);
+          notice(ev.userId, 'your Future Encounter steal is live now.');
+        } else if (verdict.refused) {
+          refundPurchase(ev.userId, res.purchaseId, verdict.refused);
+        }
+        // Queued: the engine's steal_queued event publishes the confirmation.
       }
     }
     if (Number(ev.giftId) === MONEY_GUN_GIFT_ID) {
@@ -816,6 +880,19 @@ export function createBridge(config = {}) {
       }
     }
     turn.tick(s, { connected: game.connected, stateAt: game.stateAt });
+    // A fire acked only by the game's state frame consumed the AIMING edge in
+    // onState while the engine still held the turn, so `maybeStart` refused it.
+    // Now that the settle has released the turn, start the turn the game is
+    // waiting on instead of leaving it to the re-attached bot.
+    if (edgeSettled) {
+      edgeSettled = false;
+      const st = game.state;
+      const team = st && st.phase === 'AIMING' && st.turn != null ? teamLetter(st.turn) : null;
+      if (team && turn.awaitingEdge && !turn.running) {
+        lastAimKey = `${st.round}:${st.turn}`;
+        maybeStart(team, st.round, true);
+      }
+    }
     menu.tick();
     likes.flush();
     publishOverlay();

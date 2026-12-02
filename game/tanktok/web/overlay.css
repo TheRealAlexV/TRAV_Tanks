@@ -709,3 +709,28 @@ table.gifts tr:last-child td { border-bottom: 0; }
   letter-spacing: 0.16em;
   color: var(--faint);
 }
+
+/* ---- viewer notice -------------------------------------------------------
+ * One paying viewer's outcome, named. Positioned clear of the panels and the
+ * timer, gold like the other money-facing type, on the panel backing so it
+ * survives any video behind it. */
+.notice {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  max-width: 620px;
+  padding: 6px 12px;
+  background: var(--ground);
+  border: 1px solid var(--gold);
+  border-radius: 0;
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.35;
+  text-align: center;
+  z-index: 60;
+  pointer-events: none;
+}

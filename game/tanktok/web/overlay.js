@@ -177,6 +177,7 @@
       hearts,
       clock: { seconds: seconds == null ? null : clamp(seconds, 0, 60), total, endsAt },
       shellMenu: st.shell_menu || null,
+      notice: st.notice || null,
     };
   }
 
@@ -556,10 +557,32 @@
   }
 
   /* ---------------------------------------------------------------- apply -- */
+  /* One short line for a paying viewer's outcome (capped gift, queued steal,
+   * refund). Same channel and skin as the rest of the overlay, names the viewer
+   * so it is addressed rather than a generic alert. */
+  function renderNotice(n) {
+    let el = document.getElementById('noticeLine');
+    if (!n || !n.text) {
+      if (el) {
+        if (el.remove) el.remove();
+        else if (el.parentNode) el.parentNode.removeChild(el);
+      }
+      return;
+    }
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'noticeLine';
+      el.className = 'notice';
+      document.body.appendChild(el);
+    }
+    el.textContent = n.text;
+  }
+
   let currentModel = null;
   function apply(m) {
     currentModel = m;
     demoMode = !!m.demo;
+    renderNotice(m.notice);
     if (page === 'turn') renderTurn(m);
     else if (page === 'roster') renderRoster(m);
     else if (page === 'shells') renderShells(m);
@@ -631,6 +654,7 @@
       hearts: [[0, 0], [0, 0]],
       clock: { seconds: 0, total: 30 },
       shellMenu: st.shell_menu || st.shellMenu || null,
+      notice: st.notice || null,
     };
   }
 
