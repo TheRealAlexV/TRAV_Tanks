@@ -69,7 +69,7 @@ def case_money_gun(server, c1, c2) -> str:
 def main() -> int:
     port = free_port()
     server, thread = start_server(port)
-    c1 = WSClient("127.0.0.1", port)
+    c1 = WSClient("127.0.0.1", port, "/game?op=" + m8_wiring.TOKEN)
     c2 = WSClient("127.0.0.1", port)
     try:
         line = case_money_gun(server, c1, c2)

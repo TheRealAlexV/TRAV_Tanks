@@ -15,16 +15,20 @@ Routes:
 Operator auth: a socket is an operator when it presents the configured token,
 either as ``?op=<token>`` on the upgrade or as ``{"t":"auth","token":...}`` as
 its first frame.  Peer address is irrelevant, because behind nginx every peer is
-the gateway.  With no token configured the server falls back to loopback-only,
-which keeps local development working and nothing more.
+the gateway.  With no token configured no socket is an operator at all: the
+server is closed, not open, and local development passes ``--operator-token``.
 
-Roles: every socket starts as ``viewer`` (read-only).  ``aim``/``power``/``fire``
-are accepted from ``operator`` and from the ``bridge`` socket, which presents
-``TANKTOK_BRIDGE_TOKEN`` in ``{"t":"auth","role":"bridge","token":...}``.  Ledger
-commands (``seat``/``kick``/``credits``/``reset``) are relayed to that bridge as
-``{"t":"control","id":n,...}`` and answered with ``{"t":"control_result",...}``.
-With no bridge token configured the server keeps its old open behaviour and says
-so once at startup.
+Roles: every socket starts as ``viewer`` (read-only).  ``aim``/``power``/``fire``/
+``unseat`` are accepted from ``operator`` and from the ``bridge`` socket, which
+presents ``TANKTOK_BRIDGE_TOKEN`` in ``{"t":"auth","role":"bridge","token":...}``.
+No role, no control: an unconfigured bridge token no longer makes viewers
+controllers.  Ledger commands (``seat``/``kick``/``credits``/``reset``) are
+relayed to that bridge as ``{"t":"control","id":n,...}`` and answered with
+``{"t":"control_result",...}``.
+
+The upgrade is same-origin checked when the client sends ``Origin`` (browsers and
+OBS do; the Node bridge does not), so a page on another site cannot open the
+socket through a viewer's browser.
 
 Each client gets a full 0x01 snapshot built from the live screen at the moment
 it connects, then deltas from that point on.  Slow clients are buffered up to
@@ -43,7 +47,7 @@ import struct
 import sys
 import time
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from tanks.scenes.battle import BattleScene
 
@@ -63,9 +67,14 @@ STATE_INTERVAL = 1.0 / 4.0
 # A finished match goes back on air by itself after this long (no dead air).
 # Beat between a finished match and the next one. Unset = 8s.
 RESTART_DELAY = float(os.environ.get("TANKTOK_RESTART_DELAY", "8"))
-MAX_INBOUND = 1 << 20
+# Commands are tiny JSON. A larger frame is not a message, it is an attack or a
+# bug: drop that client at the framing layer instead of buffering or parsing it.
+MAX_INBOUND = 64 * 1024
 MAX_OUTBOUND = 1 << 20
 HEADER_LIMIT = 64 * 1024
+# 128 sockets covers 4-8 OBS sources plus a burst of viewer browsers with room
+# to spare; the cap exists so one flood cannot exhaust the CT's fds and heap.
+MAX_CLIENTS = 128
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 STATIC = {
@@ -87,15 +96,15 @@ CONTENT_TYPES = {
     ".js": "application/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
 }
-REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 404: "Not Found"}
+REASONS = {200: "OK", 204: "No Content", 400: "Bad Request", 403: "Forbidden",
+           404: "Not Found", 503: "Service Unavailable"}
 
 # Socket roles.  A socket starts as a ``viewer``: it can read the grid and the
 # state, nothing else.  ``operator`` is the console (token in ``operator.py``).
 # ``bridge`` is the Node process that owns the credits ledger; it presents
 # ``TANKTOK_BRIDGE_TOKEN`` as its first frame and is the only other socket that
-# may drive the tank.  Without a bridge token configured the roles collapse to
-# today's behaviour (anyone may aim/power/fire), which is why the server logs a
-# loud line at startup.
+# may drive the tank.  No token, no role: an unconfigured bridge token never
+# promotes viewers to controllers.
 ROLE_VIEWER = "viewer"
 ROLE_BRIDGE = "bridge"
 ROLE_OPERATOR = "operator"
@@ -113,18 +122,8 @@ OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay",
 })
-LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 REFUSE_LOG_INTERVAL = 5.0     # seconds between log lines for the same refusal
 CONTROL_REFUSE_LOG_INTERVAL = 1.0   # seconds between refusal lines for one tank
-
-
-def _is_loopback(addr) -> bool:
-    """True for a peer connected from this machine (IPv4 or IPv6 loopback)."""
-    try:
-        host = addr[0]
-    except (TypeError, IndexError, KeyError):
-        return False
-    return str(host) in LOOPBACK_ADDRS
 
 
 def _clean_token(value) -> str | None:
@@ -262,7 +261,7 @@ class Server:
         if self.bridge_token:
             self.log("bridge: token auth enabled")
         else:
-            self.log("bridge: token auth disabled (dangerous)")
+            self.log("bridge: token auth disabled; no socket can drive without a role")
 
         next_step = time.monotonic()
         try:
@@ -596,6 +595,18 @@ class Server:
         except OSError as exc:
             self.log(f"accept failed: {exc}")
             return
+        if len(self.clients) >= MAX_CLIENTS:
+            try:
+                sock.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                             b"Connection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+            self.log(f"client {addr[0]}:{addr[1]} refused: connection cap {MAX_CLIENTS} reached")
+            return
         sock.setblocking(False)
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -607,6 +618,15 @@ class Server:
         self.log(f"client {addr[0]}:{addr[1]} connected")
 
     def _service(self, client: Client, mask: int) -> None:
+        """One client's readiness. Any failure here drops that client only."""
+        try:
+            self._service_one(client, mask)
+        except Exception as exc:  # noqa: BLE001 - one socket must not kill the panel
+            self.log(f"client {client.addr[0]}:{client.addr[1]} fault: "
+                     f"{type(exc).__name__}; dropped")
+            self._drop(client, "internal error")
+
+    def _service_one(self, client: Client, mask: int) -> None:
         if client.closed:
             return
         if mask & selectors.EVENT_WRITE:
@@ -699,12 +719,31 @@ class Server:
 
     # -- HTTP + handshake -------------------------------------------------
     def _authorise(self, client: Client, presented) -> bool:
-        """Token decides, not the peer address.  Only an unset token falls back
-        to loopback, so a LAN viewer cannot ride a local exemption through the
-        proxy: with a token configured, loopback must present it too."""
-        if self.token:
-            return opauth.matches(self.token, presented)
-        return _is_loopback(client.addr)
+        """Token decides, and only the token.
+
+        There is no address fallback: with no operator token configured no
+        socket is an operator, so a misconfigured deploy is closed rather than
+        open. Local development passes ``--operator-token``.
+        """
+        return bool(self.token) and opauth.matches(self.token, presented)
+
+    def _origin_ok(self, headers: dict) -> bool:
+        """Browsers must connect from the page's own origin.
+
+        A missing ``Origin`` means a non-browser client (the Node bridge, a
+        native probe), which carries no ambient cookie/console authority; those
+        still face token auth. A present one must match the Host the client
+        dialled, so another site cannot ride a viewer's browser into the socket.
+        """
+        origin = headers.get(b"origin")
+        if not origin:
+            return True
+        host = headers.get(b"host", b"").strip().decode("latin-1").lower()
+        try:
+            netloc = urlsplit(origin.decode("latin-1")).netloc.lower()
+        except ValueError:
+            return False
+        return bool(netloc) and netloc == host
 
     def _handshake(self, client: Client) -> None:
         end = client.rbuf.find(b"\r\n\r\n")
@@ -732,6 +771,9 @@ class Server:
         key = headers.get(b"sec-websocket-key")
 
         if path == "/game" and b"websocket" in upgrade and key:
+            if not self._origin_ok(headers):
+                self._http(client, 403, b"cross-origin websocket refused")
+                return
             accept = base64.b64encode(hashlib.sha1(key + GUID).digest()).decode("ascii")
             response = (
                 "HTTP/1.1 101 Switching Protocols\r\n"
@@ -864,10 +906,20 @@ class Server:
             self.log(f"client {addr_str} command refused: {reason}")
 
     def _command(self, client: Client, data: bytes) -> None:
+        """Parse and execute one text frame; a bad frame drops that client only."""
+        try:
+            self._handle_command(client, data)
+        except Exception as exc:  # noqa: BLE001 - RecursionError included
+            self.log(f"client {client.addr[0]}:{client.addr[1]} command fault: "
+                     f"{type(exc).__name__}; dropped")
+            self._drop(client, "bad command")
+
+    def _handle_command(self, client: Client, data: bytes) -> None:
         try:
             command = protocol.parse_command(data.decode("utf-8"))
         except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
-            self.log(f"client {client.addr[0]}:{client.addr[1]} sent an invalid command")
+            self.log(f"client {client.addr[0]}:{client.addr[1]} sent an invalid command; dropped")
+            self._drop(client, "invalid command")
             return
 
         kind = command.get("t")
@@ -958,17 +1010,18 @@ class Server:
             self._reply(client, {"ok": ok, "role": client.role})
             return
 
-        # Operator path, unchanged: token, or loopback when no token is set.
+        # Operator path: the token is the only credential.
         ok = self._authorise(client, command.get("token"))
         if ok:
             self._set_role(client, ROLE_OPERATOR)
         self._reply(client, {"ok": ok, "operator": client.operator})
 
     def _may_control(self, client: Client) -> bool:
-        """Only operator and bridge drive the tank.  With no bridge token there
-        is no second identity to check, so today's open behaviour is kept."""
-        if self.bridge_token is None:
-            return True
+        """Only an authenticated operator or bridge drives the tank.
+
+        There is deliberately no fail-open branch: an unset bridge token means
+        no bridge identity exists, not that every viewer becomes a controller.
+        """
         return client.role in (ROLE_OPERATOR, ROLE_BRIDGE)
 
     def _relay_control(self, client: Client, kind: str, command: dict) -> None:

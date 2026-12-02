@@ -22,14 +22,21 @@ Bridge dials out to `TIKBOX_WS_URL` (`wss://tikbox.vaninollc.com/ws`) and `GAME_
 /opt/tanktok/tests/                     the Python suites, for a post-deploy run on the CT
 /opt/tanktok/data/tanktok.db            SQLite ledger (tanktok:tanktok, the only writable path)
 /opt/tanktok/deploy/                    this README + the nginx conf, for reference on the CT
-/etc/tanktok/bridge.env                 0640 root:tanktok
-/etc/tanktok/operator.token             0600 root:root
+/etc/tanktok/bridge.env                 0640 root:tanktok (bridge settings + bridge token)
+/etc/tanktok/game.env                   0640 root:tanktok (operator token + bridge token)
 /etc/systemd/system/tanktok-{game,bridge}.service
 ```
 
-`bridge.env` holds the bridge's settings and both socket secrets. It is read by
-both services (`tanktok-game` loads it too, so the bridge token reaches the
-server without a second file). `0640 root:tanktok`, so the bridge can read it:
+Each unit reads the env file it actually needs, and each file holds the secrets
+that unit uses. `tanktok-game` reads `game.env` (`TANKTOK_OPERATOR_TOKEN` and
+`TANKTOK_BRIDGE_TOKEN`); `tanktok-bridge` reads `bridge.env` (its URLs and
+`TANKTOK_BRIDGE_TOKEN`). Both are `0640 root:tanktok`.
+
+```ini
+# /etc/tanktok/game.env  — 0640 root:tanktok
+TANKTOK_OPERATOR_TOKEN=<openssl rand -hex 32>
+TANKTOK_BRIDGE_TOKEN=<openssl rand -hex 32>
+```
 
 ```ini
 # /etc/tanktok/bridge.env  — 0640 root:tanktok
@@ -37,15 +44,7 @@ TIKBOX_WS_URL=wss://tikbox.vaninollc.com/ws
 TIKTOK_STREAM_ID=default
 GAME_WS_URL=ws://127.0.0.1:8090/game
 TANKTOK_DB=/opt/tanktok/data/tanktok.db
-
-# Socket secrets. Generate once: openssl rand -hex 32
-# Operator console token (the /control page). Also accepted from
-# /etc/tanktok/operator.token, which wins when the env var is absent.
-TANKTOK_OPERATOR_TOKEN=
-# Bridge socket token. The bridge sends it as its first frame and the game
-# accepts aim/power/fire from that socket only. Unset = the game logs
-# "bridge: token auth disabled (dangerous)" and keeps the old open behaviour.
-TANKTOK_BRIDGE_TOKEN=
+TANKTOK_BRIDGE_TOKEN=<same value as game.env>
 ```
 
 | Var | Code default | Deployed value |
@@ -55,19 +54,20 @@ TANKTOK_BRIDGE_TOKEN=
 | `GAME_WS_URL` | `ws://127.0.0.1:8090/game` | same |
 | `TANKTOK_DB` | `<repo>/data/tanktok.db` (`config.mjs:25`) | `/opt/tanktok/data/tanktok.db` |
 | `TANKTOK_OPERATOR_TOKEN` | none (`/etc/tanktok/operator.token` fallback) | generated secret |
-| `TANKTOK_BRIDGE_TOKEN` | none → bridge auth **disabled** (dangerous) | generated secret |
+| `TANKTOK_BRIDGE_TOKEN` | none → bridge auth disabled, control still role-gated | generated secret |
 
 There is no default for either token on purpose: a missing token must never mean
-a guessable one. With `TANKTOK_BRIDGE_TOKEN` unset the game accepts `aim`,
-`power` and `fire` from any socket, exactly as before the role split; that is
-why it logs `bridge: token auth disabled (dangerous)` once at startup.
+a guessable one, and an unset bridge token does **not** open the tank. With no
+bridge token the server still refuses `aim`, `power`, `fire` and `unseat` from
+any socket without the operator or bridge role, and logs
+`bridge: token auth disabled; no socket can drive without a role` once at startup.
 
-**Where the operator token lives:** `/etc/tanktok/operator.token`, 0600
-root:root, generated once by `install.sh`, never overwritten.
-`cat /etc/tanktok/operator.token` as root. `--operator-token` on the command
-line still works but shows up in `ps`, so the env var or the file is preferred.
-The bridge token has the same precedence: `--bridge-token`, then
-`TANKTOK_BRIDGE_TOKEN`, then `/etc/tanktok/bridge.token`.
+**Where the operator token lives:** `TANKTOK_OPERATOR_TOKEN` in
+`/etc/tanktok/game.env`, 0640 root:tanktok, generated once by `install.sh` and
+reused on later runs. An older `/etc/tanktok/operator.token` is still read when
+the env var is absent, and the installer makes it 0640 root:tanktok. The bridge
+token has the same precedence: `--bridge-token`, then `TANKTOK_BRIDGE_TOKEN`,
+then `/etc/tanktok/bridge.token`.
 
 ## Install (on the CT, as root)
 

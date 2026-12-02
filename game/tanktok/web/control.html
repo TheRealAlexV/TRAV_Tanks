@@ -240,9 +240,11 @@
   var ws = null;
   var retry = 0;
 
-  function connect(withToken) {
+  function connect() {
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
-    var url = proto + "//" + location.host + "/game" + (withToken ? "?op=" + encodeURIComponent(token) : "");
+    // No token in the URL: query strings land in proxy logs. The token is sent
+    // in the first frame below, which the server already understands.
+    var url = proto + "//" + location.host + "/game";
     try { ws = new WebSocket(url); } catch (e) { setConn("error", false); return; }
     ws.binaryType = "arraybuffer";
 
@@ -260,7 +262,7 @@
       $("disconnect").hidden = true;
       if (!token) { $("gate").hidden = false; }
       retry = Math.min(retry + 1, 6);
-      setTimeout(function () { if (!ws) { connect(!!token); } }, 400 * retry);
+      setTimeout(function () { if (!ws) { connect(); } }, 400 * retry);
     };
     ws.onerror = function () { setConn("error", false); };
     ws.onmessage = function (ev) {
@@ -438,7 +440,7 @@
     ev.preventDefault();
     token = $("token").value.trim();
     if (!token) { return; }
-    if (!ws) { connect(true); }
+    if (!ws) { connect(); }
     else { send({ t: "auth", token: token }); }
   });
 
@@ -451,7 +453,7 @@
   // Enter inside a pane acts on its first empty field's form; native forms above
   // already cover inject and the gate.  Tab order follows the DOM, so every
   // control is reachable without a mouse.
-  if (token) { connect(true); }
+  if (token) { connect(); }
   else { $("gate").hidden = false; $("token").focus(); }
 })();
 </script>

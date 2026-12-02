@@ -28,8 +28,12 @@ from collections import deque
 class Net:
     """A single-seat loopback link: our controller writes to ``inbox``, the game writes to ``outbox``."""
 
+    MAX_INBOX = 256
+
     def __init__(self) -> None:
-        self.inbox: deque = deque()
+        # Bounded: a stuck turn must not let a flood of refused commands grow
+        # the queue forever. Oldest entries go first, the live command stays.
+        self.inbox: deque = deque(maxlen=self.MAX_INBOX)
         self.outbox: deque = deque()
         self.dead = False
         self.closed = False

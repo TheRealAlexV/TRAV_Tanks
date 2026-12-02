@@ -3,8 +3,8 @@
 Auth is a **token**, not a peer address: the panel is reached through the nginx
 proxy, where every peer looks like the CT gateway, so address checks can never
 identify the operator.  The token is read once at startup and compared in
-constant time.  With no token configured the server stays exactly as it was:
-loopback only, and the operator console refuses to leave the machine.
+constant time.  With no token configured the server has no operator: a missing
+secret closes control instead of opening it.
 
 Source order, first hit wins:
 

@@ -25,6 +25,8 @@ sys.path.insert(0, str(ROOT / "game"))
 from tanktok.arena import Arena            # noqa: E402
 from tanktok.wsserver import Server        # noqa: E402
 
+TOKEN = "m8-wiring-token-3b7e"
+
 
 def free_port() -> int:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -147,11 +149,10 @@ class WSClient:
 def start_server(port: int):
     """Serve a fresh two-teams arena in a daemon thread; return (server, thread)."""
     arena = Arena(size=(120, 33))
-    # Empty tokens on purpose: a test server must not inherit the host's real
-    # /etc/tanktok tokens, or its plain-viewer client loses the loopback
-    # operator role and every overlay/effect it sends is refused.
+    # A test token of our own: the server no longer promotes loopback without
+    # one, and inheriting the host's /etc/tanktok secret would be worse.
     server = Server(arena, host="127.0.0.1", port=port, mode="two", log=lambda line: None,
-                    token="", bridge_token="")
+                    token=TOKEN, bridge_token="")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     deadline = time.monotonic() + 15
@@ -254,7 +255,7 @@ def main() -> int:
     server, thread = start_server(port)
     c1 = c2 = None
     try:
-        c1 = WSClient("127.0.0.1", port)
+        c1 = WSClient("127.0.0.1", port, "/game?op=" + TOKEN)
         c2 = WSClient("127.0.0.1", port)
 
         print("ok 1:", case_overlay(c1, c2))

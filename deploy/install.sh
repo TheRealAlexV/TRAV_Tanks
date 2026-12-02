@@ -125,15 +125,45 @@ chown "$SERVICE_USER:$SERVICE_USER" "$PREFIX/data"
 chmod -R u=rwX,go=rX "$PREFIX/game" "$PREFIX/bridge" "$PREFIX/vendor" "$PREFIX/tests"
 
 # --- 4. config ---------------------------------------------------------------
+# Two env files, one per unit, each 0640 root:tanktok. The socket secrets live in
+# the file the unit that needs them actually reads: tanktok-game verifies both
+# from game.env, tanktok-bridge presents the bridge token from bridge.env.
+# Values already on disk are reused, so a re-run never invalidates a console
+# bookmark or the bridge's session.
+gen_token() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+env_value() { # FILE KEY
+    [ -f "$1" ] || return 0
+    sed -n "s/^$2=//p" "$1" | head -n1
+}
+set_env() { # FILE KEY VALUE
+    if grep -q "^$2=" "$1" 2>/dev/null; then
+        sed -i "s|^$2=.*|$2=$3|" "$1"
+    else
+        printf '%s=%s\n' "$2" "$3" >> "$1"
+    fi
+}
+
+OPERATOR_TOKEN="$(env_value "$CONF_DIR/game.env" TANKTOK_OPERATOR_TOKEN)"
+if [ -z "$OPERATOR_TOKEN" ] && [ -f "$CONF_DIR/operator.token" ]; then
+    OPERATOR_TOKEN="$(head -n1 "$CONF_DIR/operator.token")"
+fi
+[ -n "$OPERATOR_TOKEN" ] || OPERATOR_TOKEN="$(gen_token)"
+
+BRIDGE_TOKEN="$(env_value "$CONF_DIR/game.env" TANKTOK_BRIDGE_TOKEN)"
+[ -n "$BRIDGE_TOKEN" ] || BRIDGE_TOKEN="$(env_value "$CONF_DIR/bridge.env" TANKTOK_BRIDGE_TOKEN)"
+if [ -z "$BRIDGE_TOKEN" ] && [ -f "$CONF_DIR/bridge.token" ]; then
+    BRIDGE_TOKEN="$(head -n1 "$CONF_DIR/bridge.token")"
+fi
+[ -n "$BRIDGE_TOKEN" ] || BRIDGE_TOKEN="$(gen_token)"
+
 if [ -f "$CONF_DIR/bridge.env" ]; then
-    say "$CONF_DIR/bridge.env exists — left untouched"
+    say "$CONF_DIR/bridge.env exists — keeping its values"
 else
     say "writing $CONF_DIR/bridge.env"
     install -o root -g "$SERVICE_USER" -m 0640 /dev/null "$CONF_DIR/bridge.env"
     cat > "$CONF_DIR/bridge.env" <<'ENV'
 # tanktok-bridge environment. Read by tanktok-bridge.service (EnvironmentFile=).
 # Every var here is read by bridge/index.mjs:56-59. Defaults are the code's own.
-# No secret belongs in this file: it holds only URLs and paths.
 TIKBOX_WS_URL=wss://tikbox.vaninollc.com/ws
 # TikBox stamps every frame with the id of its stream row, not the TikTok
 # handle: the @therealalexv connector emits "default" (ingest/src/connector.js
@@ -143,17 +173,28 @@ GAME_WS_URL=ws://127.0.0.1:8090/game
 TANKTOK_DB=/opt/tanktok/data/tanktok.db
 ENV
 fi
+set_env "$CONF_DIR/bridge.env" TANKTOK_BRIDGE_TOKEN "$BRIDGE_TOKEN"
+chown root:"$SERVICE_USER" "$CONF_DIR/bridge.env"
+chmod 0640 "$CONF_DIR/bridge.env"
 
-if [ -f "$CONF_DIR/operator.token" ]; then
-    say "$CONF_DIR/operator.token exists — left untouched"
+if [ -f "$CONF_DIR/game.env" ]; then
+    say "$CONF_DIR/game.env exists — keeping its values"
 else
-    say "generating $CONF_DIR/operator.token"
-    install -o root -g root -m 0600 /dev/null "$CONF_DIR/operator.token"
-    ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CONF_DIR/operator.token" )
-    printf '\n' >> "$CONF_DIR/operator.token"
+    say "writing $CONF_DIR/game.env"
+    install -o root -g "$SERVICE_USER" -m 0640 /dev/null "$CONF_DIR/game.env"
 fi
-chown root:root "$CONF_DIR/operator.token"
-chmod 0600 "$CONF_DIR/operator.token"
+set_env "$CONF_DIR/game.env" TANKTOK_OPERATOR_TOKEN "$OPERATOR_TOKEN"
+set_env "$CONF_DIR/game.env" TANKTOK_BRIDGE_TOKEN "$BRIDGE_TOKEN"
+chown root:"$SERVICE_USER" "$CONF_DIR/game.env"
+chmod 0640 "$CONF_DIR/game.env"
+
+# Legacy fallback file: the service reads game.env first. If an old install left
+# operator.token root-only, make it readable by the service user; it is no
+# longer created here.
+if [ -f "$CONF_DIR/operator.token" ]; then
+    chown root:"$SERVICE_USER" "$CONF_DIR/operator.token"
+    chmod 0640 "$CONF_DIR/operator.token"
+fi
 
 # --- 5. units ----------------------------------------------------------------
 say "installing systemd units"

@@ -9,7 +9,8 @@ client from ``tests/m2_panel.py``.
 
 Covered:
 
-  1. no token  -> loopback is an operator, and the startup line says so;
+  1. no token  -> nothing is an operator (loopback included), and the startup
+                  line says so;
   2. token     -> loopback *without* the token is refused (the LAN-through-nginx
                   case), proved on both an operator command and ``effect``;
   3. token     -> a non-loopback peer with the correct token is accepted, and
@@ -265,9 +266,9 @@ def check(name: str, condition, detail: str = "") -> None:
     print(f"  PASS  {name}")
 
 
-# -- 1. no token: loopback still works --------------------------------------
+# -- 1. no token: nothing is an operator ------------------------------------
 def test_no_token_loopback():
-    print("\n1. no token: loopback is an operator")
+    print("\n1. no token: no socket is an operator")
     h = Harness(token="")
     try:
         check("startup logged 'operator: disabled (no token)'",
@@ -276,12 +277,12 @@ def test_no_token_loopback():
         c = h.client()
         c.send_json({"t": "pause"})
         reply = recv_json(c)
-        check("loopback pause accepted", reply.get("ok") is True, repr(reply))
+        check("no-token pause refused", reply.get("ok") is False and
+              reply.get("reason") == REFUSED, repr(reply))
 
         c.send_json({"t": "effect", "kind": "heal", "i": 0, "amount": 1})
         reply = recv_json(c)
-        check("loopback effect not refused for auth",
-              reply.get("reason") != REFUSED, repr(reply))
+        check("no-token effect refused", reply.get("reason") == REFUSED, repr(reply))
 
         c.send_json({"t": "resume"})
         recv_json(c)

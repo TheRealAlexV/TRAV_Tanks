@@ -47,6 +47,37 @@ CELL_SIZE = CELL.size  # 14
 
 MAX_DIM = 255
 
+# Commands are tiny JSON objects. Anything past this is not a legitimate
+# message and must not reach json.loads: 200k nested "[" used to raise
+# RecursionError out of the selector loop and kill the whole panel.
+MAX_COMMAND_CHARS = 64 * 1024
+MAX_DEPTH = 32
+
+
+def _nesting_too_deep(text: str) -> bool:
+    """Depth of []/{} outside strings, without parsing."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                return True
+        elif ch in "]}":
+            depth -= 1
+    return False
+
 
 def _check_dim(name: str, value: int) -> int:
     value = int(value)
@@ -135,7 +166,14 @@ def iter_cells(records: bytes):
 
 def parse_command(text: str) -> dict:
     """Parse one client text message into a command dict."""
-    obj = json.loads(text)
+    if len(text) > MAX_COMMAND_CHARS:
+        raise ValueError(f"command over {MAX_COMMAND_CHARS} characters")
+    if _nesting_too_deep(text):
+        raise ValueError(f"command nested deeper than {MAX_DEPTH}")
+    try:
+        obj = json.loads(text)
+    except RecursionError:
+        raise ValueError("command nested too deeply") from None
     if not isinstance(obj, dict) or not isinstance(obj.get("t"), str):
         raise ValueError("command must be a JSON object with a string 't'")
     return obj

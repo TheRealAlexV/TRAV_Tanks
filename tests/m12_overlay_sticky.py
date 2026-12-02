@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "game"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from m10_runtime import Wire, advance_until, build, check, send       # noqa: E402
-from m8_wiring import WSClient, free_port, start_server               # noqa: E402
+from m8_wiring import TOKEN, WSClient, free_port, start_server        # noqa: E402
 
 OVERLAY = {"viewers": [{"name": "LATE_PUBLISH", "team": 0, "credits": 4242}],
            "credits": 4242}
@@ -63,7 +63,7 @@ def test_late_client_on_connect():
     server, thread = start_server(port)
     c1 = c2 = None
     try:
-        c1 = WSClient("127.0.0.1", port)
+        c1 = WSClient("127.0.0.1", port, "/game?op=" + TOKEN)
         c1.send_json({"t": "overlay", "data": OVERLAY})
         deadline = time.monotonic() + 5
         state = None
