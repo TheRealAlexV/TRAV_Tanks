@@ -22,7 +22,7 @@ import { TikBoxClient } from './tikbox.mjs';
 import { GameClient } from './game.mjs';
 import { ShellMenu, MENU_MS } from './menu.mjs';
 import { LikeBank } from './likes.mjs';
-import { DEFAULT_DB_PATH, ROSE_GIFT_ID, STEAL_COINS } from './config.mjs';
+import { DEFAULT_DB_PATH, ROSE_GIFT_ID, STEAL_COINS, MONEY_GUN_GIFT_ID, MONEY_GUN_HEARTS, FFA } from './config.mjs';
 
 /** Likes that fire one Special Round (PLAN 5.8). */
 export const SPECIAL_ROUND_LIKES = 1000;
@@ -60,6 +60,7 @@ export function createBridge(config = {}) {
     gameUrl: config.gameUrl ?? process.env.GAME_WS_URL ?? 'ws://127.0.0.1:8090/game',
     bridgeToken: config.bridgeToken ?? process.env.TANKTOK_BRIDGE_TOKEN ?? null,
     dbPath: config.dbPath ?? process.env.TANKTOK_DB ?? DEFAULT_DB_PATH,
+    ffa: config.ffa ?? FFA,
     log: config.log ?? ((line) => console.log(`[bridge] ${line}`)),
     WebSocketImpl: config.WebSocketImpl,
   };
@@ -69,7 +70,7 @@ export function createBridge(config = {}) {
 
   const store = open(cfg.dbPath);
   const seats = new Seats(store);
-  const ledger = new Ledger(store, { seats });
+  const ledger = new Ledger(store, { seats, ffa: cfg.ffa });
 
   // Turn commands arrive as {t, i, ...} where i is the engine's tank index
   // (A = 0, B = 1). Translate to the game's index for that team, in case a
@@ -528,8 +529,36 @@ export function createBridge(config = {}) {
     events.emit('follow', { userId: ev.userId, followRole: ev.followRole });
   }
 
+  /**
+   * Money Gun: one heart to the gifter's team, through the same effect channel
+   * the Shell Menu uses (``{t:"effect",kind:"heal",i,amount}`` -> effects.heal).
+   * The game caps every heal at max_hp and refuses a full or destroyed tank
+   * without touching anything else, so a heal at 3 hearts is a harmless no-op;
+   * we skip the frame when the last state already says the tank is full.
+   * The team is the one the gifter was seated on when the gift arrived: with no
+   * seat there is no team to heal, so the gift is refused and logged, not guessed.
+   */
+  function moneyGun(team, who) {
+    if (team !== 'A' && team !== 'B') {
+      log(`money gun: ${who} is not seated, no team to heal (refused)`);
+      return false;
+    }
+    const i = gameIndex(team === 'A' ? 0 : 1);
+    const tank = game.state?.tanks?.find((t) => Number(t.index) === i);
+    if (tank && Number(tank.hp) >= Number(tank.max_hp)) {
+      log(`money gun: team ${team} tank ${i} at ${tank.hp}/${tank.max_hp}, no-op`);
+      return false;
+    }
+    game.command({ t: 'effect', kind: 'heal', i, amount: MONEY_GUN_HEARTS });
+    log(`money gun: team ${team} tank ${i} +${MONEY_GUN_HEARTS} heart for ${who}`);
+    return true;
+  }
+
   function onGift(ev) {
     if (!ev.userId) return;
+    // Seat as it was when the gift arrived: Money Gun heals the gifter's team,
+    // and a first-time gifter has no team yet (applyGift would seat them).
+    const teamBefore = ledger.get(ev.userId).team;
     const res = ledger.applyGift({
       id: ev.eventId,
       user_id: ev.userId,
@@ -554,6 +583,9 @@ export function createBridge(config = {}) {
     }
     if (Number(ev.coins ?? 0) === STEAL_COINS) {
       if (!turn.steal(ev.userId)) log(`steal refused: ${ev.displayName ?? ev.userId}`);
+    }
+    if (Number(ev.giftId) === MONEY_GUN_GIFT_ID) {
+      moneyGun(teamBefore, ev.displayName ?? ev.userId);
     }
 
     ensureTurn(res.team);

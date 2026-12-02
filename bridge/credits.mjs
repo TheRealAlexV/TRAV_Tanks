@@ -16,10 +16,11 @@ import { Seats } from './seats.mjs';
 const ZERO = Object.freeze({ coins: 0, likes: 0, seated_at: null, team: null });
 
 export class Ledger {
-  constructor(store, { cap = CAP, seats = new Seats(store) } = {}) {
+  constructor(store, { cap = CAP, seats = new Seats(store), ffa = false } = {}) {
     this.store = store;
     this.cap = cap;
     this.seats = seats;
+    this.ffa = ffa === true;
     this.seen = new Map(); // bounded LRU of gift event ids
   }
 
@@ -76,10 +77,26 @@ export class Ledger {
     };
   }
 
-  /** Add like credits (Free For All). 1 like = 1 credit, capped like coins. */
+  /**
+   * Add like credits (Free For All). 1 like = 1 credit, capped like coins.
+   *
+   * FFA only: in normal mode a like buys no seat and no credit. It still feeds
+   * the 1,000-like Special Round counter, which lives in ``likes.mjs`` and is
+   * counted for every mode, so this returns without writing anything.
+   */
   applyLikes(userId, likeCount) {
     const id = String(userId);
     const before = this.get(id);
+    if (!this.ffa) {
+      return {
+        status: 'ignored',
+        user_id: id,
+        team: before.team,
+        seated: false,
+        added: 0,
+        likes: Number(before.likes ?? 0),
+      };
+    }
     if (before.seated_at == null) this.seats.join(id);
 
     const row = this.get(id);

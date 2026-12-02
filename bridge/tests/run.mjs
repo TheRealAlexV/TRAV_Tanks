@@ -152,10 +152,10 @@ test('7. the same gift event id applied twice credits once', () => {
   db.cleanup();
 });
 
-test('8. like currency: 5 likes = 5 credits, capped at 10', () => {
+test('8. FFA like currency: 5 likes = 5 credits, capped at 10', () => {
   const db = freshDb();
   const store = open(db.path);
-  const ledger = new Ledger(store);
+  const ledger = new Ledger(store, { ffa: true });
   const first = ledger.applyLikes('liker', 5);
   assert.equal(first.likes, 5);
   assert.equal(ledger.balance('liker', 'likes'), 5);
@@ -168,10 +168,42 @@ test('8. like currency: 5 likes = 5 credits, capped at 10', () => {
   db.cleanup();
 });
 
+test('8c. FFA: one like seats a new viewer with one like credit', () => {
+  const db = freshDb();
+  const store = open(db.path);
+  const ledger = new Ledger(store, { ffa: true });
+  const res = ledger.applyLikes('liker', 1);
+  assert.equal(res.status, 'credited');
+  assert.equal(res.seated, true);
+  assert.ok(res.team === 'A' || res.team === 'B');
+  assert.equal(ledger.balance('liker', 'likes'), 1);
+  assert.equal(ledger.get('liker').seated_at != null, true, 'a seat row is written');
+  console.log(`   ffa like: seated on ${res.team} with ${res.likes} like`);
+  store.close();
+  db.cleanup();
+});
+
+test('8b. normal mode: a like seats nobody and credits nothing', () => {
+  const db = freshDb();
+  const store = open(db.path);
+  const ledger = new Ledger(store); // ffa defaults to false
+  const res = ledger.applyLikes('liker', 5);
+  assert.equal(res.status, 'ignored');
+  assert.equal(res.seated, false);
+  assert.equal(res.added, 0);
+  assert.equal(ledger.get('liker').seated_at, null, 'no seat row is written');
+  assert.equal(ledger.get('liker').team, null);
+  assert.equal(ledger.balance('liker', 'likes'), 0, 'no like credit');
+  assert.equal(ledger.balance('liker', 'coins'), 0, 'no coin credit');
+  console.log('   normal mode like: no seat, no credit');
+  store.close();
+  db.cleanup();
+});
+
 test('9. restart persistence: reopen returns identical balances', () => {
   const db = freshDb();
   let store = open(db.path);
-  let ledger = new Ledger(store);
+  let ledger = new Ledger(store, { ffa: true });
   gift(ledger, 'p1', 'keeper', 6); // seat: 1 + floor((6-1)/3) = 2
   gift(ledger, 'p1b', 'keeper', 6); // later gift: 6/3 = 2 -> 4
   ledger.applyLikes('keeper', 4);
@@ -179,7 +211,7 @@ test('9. restart persistence: reopen returns identical balances', () => {
 
   store.close();
   store = open(db.path);
-  ledger = new Ledger(store);
+  ledger = new Ledger(store, { ffa: true });
   const after = ledger.get('keeper');
   assert.deepEqual(after, before);
   assert.equal(after.coins, 4);

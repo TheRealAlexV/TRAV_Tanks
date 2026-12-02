@@ -12,6 +12,15 @@ export const HEART_ME_TURNS = 2;
 /** TikTok gift id for "Rose" (1 coin, +2s to the controller's clock). */
 export const ROSE_GIFT_ID = 5655;
 
+// TikTok gift id for "Money Gun" (500 coins, +1 heart to the gifter's team).
+// Taken from TikTok's own gift catalogue (`live-gift-details.json`, scraped
+// from the web discovery API): id 7168, diamond_count 500. That catalogue also
+// lists Rose 5655 = 1 and Heart Me 7934 = 1, matching the ids above.
+export const MONEY_GUN_GIFT_ID = 7168;
+
+/** Hearts a Money Gun restores. ``effects.heal`` caps every heal at max_hp. */
+export const MONEY_GUN_HEARTS = 1;
+
 /** Coins a Future Encounter costs; it buys one turn steal (PLAN 5.9). */
 export const STEAL_COINS = 1500;
 
@@ -39,3 +48,10 @@ export const FIRST_TIE_SIDE = 'A';
 /** Free For All: one like seats and one like buys a turn. */
 export const FFA_SEAT_COST = 1;
 export const FFA_TURN_COST = 1;
+
+/**
+ * Free For All is not built yet (no toggle). This is the single flag that
+ * switches likes from "Special Round counter only" to "seats + credits".
+ * The FFA lane flips it on; nothing else in the bridge decides FFA.
+ */
+export const FFA = false;
