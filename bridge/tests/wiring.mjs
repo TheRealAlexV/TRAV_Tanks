@@ -15,7 +15,7 @@ import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -146,6 +146,10 @@ async function setup() {
   const dir = mkdtempSync(join(ROOT, 'tanktok-wiring-'));
   const tikbox = await startFakeTikBox();
   const gamePort = await freePort();
+  // The game only registers a bridge (and therefore only relays ledger control
+  // frames such as `ffa`) when a bridge token is configured. Share one.
+  const bridgeToken = 'wiring-bridge-token';
+  writeFileSync(join(dir, 'bridge.token'), bridgeToken + '\n');
 
   const game = spawn('python3', ['-m', 'tanktok', '--host', '127.0.0.1', '--port', String(gamePort), '--mode', 'two'], {
     cwd: GAME_DIR,
@@ -153,7 +157,7 @@ async function setup() {
       ...process.env,
       PYTHONPATH: GAME_DIR,
       TANKTOK_OPERATOR_TOKEN_FILE: '/dev/null',
-      TANKTOK_BRIDGE_TOKEN_FILE: '/dev/null',
+      TANKTOK_BRIDGE_TOKEN_FILE: join(dir, 'bridge.token'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -171,7 +175,8 @@ async function setup() {
       streamId: STREAM,
       gameUrl: `ws://127.0.0.1:${gamePort}/game`,
       dbPath: join(dir, 'tanktok.db'),
-      log: () => {},
+      bridgeToken,
+      log: process.env.TANKTOK_DEBUG ? (line) => console.error('[bridge]', line) : () => {},
     });
     ctx.bridge.events.on('overlay', (payload) => ctx.overlays.push(payload));
 
@@ -335,7 +340,7 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
       const victimCoins = balance('alice').coins;
       assert.ok(victimCoins > 0, 'alice holds a credit to keep');
 
-      gift('bob', { id: 9876, coins: 1500 });
+      gift('bob', { id: 9876, coins: 1000 });
       await waitFor(() => bridge.turn.stealing?.stealer === 'bob', { label: 'steal started' });
 
       assert.equal(bridge.turn.controller(), 'bob', 'chat now belongs to the stealer');
@@ -345,13 +350,106 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
       assert.equal(balance('alice').coins, victimCoins, 'the victim does not lose their turn credit');
 
       // Three is the per-match limit; the fourth gift is refused.
-      gift('bob', { id: 9877, coins: 1500 });
-      gift('bob', { id: 9878, coins: 1500 });
-      gift('bob', { id: 9879, coins: 1500 });
+      gift('bob', { id: 9877, coins: 1000 });
+      gift('bob', { id: 9878, coins: 1000 });
+      gift('bob', { id: 9879, coins: 1000 });
       await waitFor(() => refused.some((r) => r.reason === 'limit'), { label: 'fourth steal refused' });
       assert.equal(bridge.turn.steals.get('bob'), 3);
     });
   } finally {
+    if (ctx) await teardown(ctx);
+  }
+});
+
+/** A bare console client on the game socket: send a control frame, read the reply. */
+function connectConsole(port) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/game`);
+    const results = [];
+    ws.addEventListener('message', (ev) => {
+      if (typeof ev.data !== 'string') return;      // binary state frame
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg && typeof msg.cmd === 'string') results.push(msg);
+      } catch { /* not JSON */ }
+    });
+    ws.addEventListener('open', () => resolve({
+      send: (m) => ws.send(JSON.stringify(m)),
+      results,
+      close: () => ws.close(),
+    }));
+    ws.addEventListener('error', () => reject(new Error('control console failed to connect')));
+  });
+}
+
+test('M5c: Free For All is a real toggle: likes buy seats and turns, coins untouched', async () => {
+  let ctx = null;
+  let panel = null;
+  try {
+    ctx = await setup();
+    const { bridge, tikbox } = ctx;
+    const send = (env) => tikbox.send(env);
+    const like = (userId, count) => send(envelope('like', userId, { like_count: count, total_likes: count }));
+    const balance = (userId) => bridge.store.getBalance(userId) ?? { coins: 0, likes: 0, team: null };
+    const seated = (userId) => bridge.seats.roster().some((r) => r.user_id === userId);
+
+    // --- off: a like is only a Special Round tick, never a seat or a credit.
+    like('liker-off', 1);
+    await sleep(600);
+    assert.equal(seated('liker-off'), false, 'FFA off: 1 like seats nobody');
+    assert.equal(Number(balance('liker-off').likes ?? 0), 0, 'FFA off: no like credit banked');
+
+    // --- toggle on through the real relay: console -> game -> bridge -> console.
+    panel = await connectConsole(ctx.gamePort);
+    panel.send({ t: 'ffa' });
+    const on = await waitFor(() => panel.results.find((r) => r.cmd === 'ffa'), { label: 'ffa control_result' });
+    assert.equal(on.ok, true, `the bridge accepted the toggle: ${JSON.stringify(on)}`);
+    assert.equal(bridge.state.ffa, true, 'bridge state follows the control frame');
+    assert.equal(bridge.turn.cfg.currency, 'likes', 'turns now cost likes');
+    assert.equal(bridge.ledger.ffa, true);
+    assert.equal(bridge.overlayPayload().ffa, true, 'the payload publishes FFA');
+    assert.equal(bridge.overlayPayload().currency, 'likes');
+
+    // --- on: one like seats, one like buys a turn, coins are untouched.
+    like('like-a', 1);
+    like('like-b', 1);
+    await waitFor(() => seated('like-a') && seated('like-b'), { label: 'likes seated two viewers' });
+    for (const id of ['like-a', 'like-b']) {
+      assert.equal(Number(balance(id).likes), 1, `${id} banked exactly one like`);
+      assert.equal(Number(balance(id).coins ?? 0), 0, `${id} coins stay zero`);
+    }
+    assert.ok(bridge.store.allBalances().every((r) => Number(r.coins ?? 0) === 0),
+      'the coin ledger is untouched by FFA likes');
+
+    const buyer = await waitFor(() => (bridge.turn.running ? bridge.turn.controller() : null),
+      { label: 'one like bought the turn' });
+    assert.ok(['like-a', 'like-b'].includes(buyer), 'the controller was seated by a like');
+    assert.equal(balance(buyer).team, bridge.turn.team, 'the buying like is on the aiming team');
+    assert.equal(bridge.turn.turnMs, 30000, 'FFA keeps the 30s clock');
+    const payload = bridge.overlayPayload();
+    assert.equal(payload.viewers.find((v) => v.id === buyer).credits, 1, 'the roster count is likes');
+    assert.equal(payload.turn_viewer.credits, 1, 'the turn card count is likes');
+
+    // --- toggle off: limits return, banked FFA credit is preserved.
+    panel.send({ t: 'ffa' });
+    const off = await waitFor(() => panel.results.filter((r) => r.cmd === 'ffa')[1], { label: 'ffa off result' });
+    assert.equal(off.ok, true);
+    assert.equal(bridge.state.ffa, false);
+    assert.equal(bridge.turn.cfg.currency, 'coins');
+    assert.equal(bridge.overlayPayload().ffa, false);
+    assert.equal(Number(balance(buyer).likes), 1, 'banked FFA credit survives toggle-off');
+
+    like('liker-off-2', 1);
+    await sleep(600);
+    assert.equal(seated('liker-off-2'), false, 'FFA off again: 1 like seats nobody');
+    assert.equal(Number(balance('liker-off-2').likes ?? 0), 0);
+
+    // --- 1000 likes still fire the Special Round with FFA off.
+    like('liker-off-3', 1000);
+    await waitFor(() => ctx.cmds.some((c) => c.t === 'effect' && c.kind === 'special'),
+      { label: 'special round on 1000 likes' });
+  } finally {
+    panel?.close();
     if (ctx) await teardown(ctx);
   }
 });

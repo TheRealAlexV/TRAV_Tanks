@@ -185,6 +185,15 @@
       </div>
 
       <div class="group">
+        <span class="eyebrow">economy</span>
+        <div class="row">
+          <label for="ffa-btn">free for all</label>
+          <button type="button" id="ffa-btn" data-cmd="ffa" data-danger="true" aria-pressed="false">FFA: OFF</button>
+        </div>
+        <div class="row"><span class="hint" id="ffa-hint">1 like seats, 1 like buys a turn; coins untouched.</span></div>
+      </div>
+
+      <div class="group">
         <span class="eyebrow">replies <span class="hint">(last 20)</span></span>
         <ul id="log" role="log" aria-live="polite" aria-relevant="additions"></ul>
       </div>
@@ -198,7 +207,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var log = $("log");
-  var state = { role: "viewer", paused: false, takeover: null };
+  var state = { role: "viewer", paused: false, takeover: null, ffa: false };
 
   function stamp() {
     var d = new Date();
@@ -299,8 +308,10 @@
     $("s-turn").textContent = s.turn === undefined ? "-" : s.turn;
     $("s-phase").textContent = s.phase || "-";
     $("s-round").textContent = s.round === undefined ? "-" : s.round;
-    $("s-mode").textContent = s.mode || "-";
+    $("s-mode").textContent = (s.mode || "-") + (s.ffa ? " · FFA" : "");
     $("s-credits").textContent = s.credits === undefined ? "n/a" : s.credits;
+    state.ffa = !!s.ffa;
+    ffaLabel(state.ffa);
     var hp = $("s-hp");
     hp.textContent = "";
     (s.tanks || []).forEach(function (t, n) {
@@ -341,6 +352,14 @@
   }
 
   // ---- buttons -------------------------------------------------------------
+  // The FFA button is the one control whose label is state, not its own name.
+  function ffaLabel(on) {
+    var b = $("ffa-btn");
+    if (!b) { return; }
+    b.textContent = on ? "FFA: ON" : "FFA: OFF";
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+
   var handlers = {
     pause: function () { cmd("pause", {}, "pause"); },
     resume: function () { cmd("resume", {}, "resume"); },
@@ -354,6 +373,7 @@
       cmd("seat", args, "seat");
     },
     kick: function () { cmd("kick", { user_id: text("user") }, "kick"); },
+    ffa: function () { cmd("ffa", {}, "ffa"); },
     reset: function () { cmd("reset", { scope: $("reset-scope").value }, "reset"); }
   };
 
@@ -374,6 +394,7 @@
       btn.removeAttribute("data-armed");
       btn.textContent = kind;
       (handlers[kind] || function () { cmd(kind, {}, kind); })();
+      if (kind === "ffa") { ffaLabel(state.ffa); }
     });
   });
 

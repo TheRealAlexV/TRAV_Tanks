@@ -78,6 +78,7 @@
       round: 3,
       wins: [2, 1],
       modeLabel: 'TWO TEAMS',
+      ffa: false,
       phase: 'aiming',
       teams,
       current: teams[0][0],
@@ -167,6 +168,7 @@
       round: Number(st.round) || 0,
       wins: Array.isArray(st.wins) ? st.wins : [0, 0],
       modeLabel: String(st.mode || '').toUpperCase(),
+      ffa: !!(st.ffa || st.currency === 'likes'),
       phase: st.paused ? 'paused' : String(st.phase || ''),
       teams,
       current,
@@ -334,6 +336,10 @@
     };
     show('follow', !!(p && p.follower));
     show('bot', !!(p && p.bot));
+    // In FFA the number is likes, not coins: the label and badge say so.
+    const ffa = !!m.ffa;
+    text('creditsLabel', ffa ? 'LIKES · FFA' : 'TURN CREDITS');
+    show('ffaBadge', ffa);
 
     text('round', String(m.round));
     const w = m.wins || [0, 0];
@@ -393,7 +399,17 @@
   let rosterSig = '';
   function renderRoster(m) {
     text('rRound', 'ROUND ' + m.round);
-    text('modeLabel', m.modeLabel || 'TWO TEAMS');
+    const ffa = !!m.ffa;
+    text('modeLabel', (m.modeLabel || 'TWO TEAMS') + (ffa ? ' · FFA' : ''));
+    // FFA labels: the same badge language, just telling the truth about money.
+    const ffaBadge = document.getElementById('ffaBadge');
+    if (ffaBadge) { ffaBadge.hidden = !ffa; ffaBadge.style.display = ffa ? '' : 'none'; }
+    document.querySelectorAll('.empty .t2').forEach((n) => {
+      n.textContent = ffa ? '1 LIKE SEATS YOU' : '1 COIN SEATS YOU';
+    });
+    document.querySelectorAll('.team-foot > span:first-child').forEach((n) => {
+      n.textContent = ffa ? 'LIKES BANKED' : 'BANKED';
+    });
     const demoTag = document.getElementById('demoTag');
     if (demoTag) demoTag.style.display = m.demo ? '' : 'none';
 
@@ -445,7 +461,9 @@
     const nt = document.getElementById('nextTeam');
     if (nt) nt.className = 'team ' + (nextPlayer.team === 1 ? 't-b' : 't-a');
     text('nextName', nextPlayer.name);
-    text('nextCredit', nextPlayer.credits + (nextPlayer.credits === 1 ? ' TURN' : ' TURNS'));
+    const unit = ffa ? (nextPlayer.credits === 1 ? ' LIKE' : ' LIKES')
+      : (nextPlayer.credits === 1 ? ' TURN' : ' TURNS');
+    text('nextCredit', nextPlayer.credits + unit);
 
     startAutoScroll(lists[0]);
     startAutoScroll(lists[1]);
@@ -606,6 +624,7 @@
       round: Number(st.round) || 0,
       wins: Array.isArray(st.wins) ? st.wins : [0, 0],
       modeLabel: String(st.mode || '').toUpperCase(),
+      ffa: !!(st.ffa || st.currency === 'likes'),
       phase: String(st.phase || ''),
       teams: [[], []],
       current: null,

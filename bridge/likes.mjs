@@ -8,11 +8,15 @@ export class LikeBank {
    * @param {{ledger: any, store: any, limit?: number,
    *          onSpecial?: (at: number, total: number) => void}} deps
    */
-  constructor({ ledger, store, limit = 1000, onSpecial = () => {} } = {}) {
+  constructor({ ledger, store, limit = 1000, onSpecial = () => {}, credits = () => true, onCredit = () => {} } = {}) {
     this.ledger = ledger;
     this.store = store;
     this.limit = Math.max(1, Number(limit) || 1000);
     this.onSpecial = onSpecial;
+    // Free For All: likes are money. When off, likes only feed the Special
+    // Round counter and must not seat or bank a credit.
+    this.credits = typeof credits === 'function' ? credits : () => Boolean(credits);
+    this.onCredit = onCredit;
     this.perUser = new Map(); // user_id -> likes since the last flush
     this.total = 0; // likes since the last flush
     this.flushes = 0; // ticks that wrote something
@@ -39,10 +43,15 @@ export class LikeBank {
     this.total = 0;
     this.perUser = new Map();
 
-    for (const [id, n] of users) {
-      this.ledger.applyLikes(id, n);
-      this.applies += 1;
+    const credited = [];
+    if (this.credits()) {
+      for (const [id, n] of users) {
+        this.ledger.applyLikes(id, n);
+        this.applies += 1;
+        credited.push(id);
+      }
     }
+    if (credited.length) this.onCredit(credited);
 
     const before = Number(this.store.getMeta('likes:total') ?? 0);
     const after = before + batch;

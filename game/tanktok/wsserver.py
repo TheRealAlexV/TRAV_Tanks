@@ -91,7 +91,7 @@ ROLE_BRIDGE = "bridge"
 ROLE_OPERATOR = "operator"
 
 # Ledger commands travel over the socket to the bridge, which owns the ledger.
-CONTROL_COMMANDS = frozenset({"seat", "kick", "credits", "reset"})
+CONTROL_COMMANDS = frozenset({"seat", "kick", "credits", "reset", "ffa"})
 CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
 
 # Operator commands change the game.  Authorisation is by token (see
@@ -766,8 +766,9 @@ class Server:
             return
 
         if kind in OPERATOR_COMMANDS and client.role != ROLE_OPERATOR:
-            # The bridge needs exactly one operator command: publishing the overlay.
-            if not (client.role == ROLE_BRIDGE and kind == "overlay"):
+            # The bridge owns the overlay and every game effect (special round,
+            # shell menu, Money Gun heal); nothing else operator-only is its job.
+            if not (client.role == ROLE_BRIDGE and kind in ("overlay", "effect")):
                 self._refuse(client, f"unauthorised operator command '{kind}'")
                 self._reply(client, {"ok": False, "reason": "refused-auth", "cmd": kind})
                 return

@@ -22,7 +22,7 @@ export const MONEY_GUN_GIFT_ID = 7168;
 export const MONEY_GUN_HEARTS = 1;
 
 /** Coins a Future Encounter costs; it buys one turn steal (PLAN 5.9). */
-export const STEAL_COINS = 1500;
+export const STEAL_COINS = 1000;
 
 /** Coins per turn for any gift after the seating gift. */
 export const COINS_PER_TURN = 3;
@@ -50,8 +50,8 @@ export const FFA_SEAT_COST = 1;
 export const FFA_TURN_COST = 1;
 
 /**
- * Free For All is not built yet (no toggle). This is the single flag that
- * switches likes from "Special Round counter only" to "seats + credits".
- * The FFA lane flips it on; nothing else in the bridge decides FFA.
+ * Free For All's initial state. Runtime truth lives in the bridge (`bridge.state.ffa`,
+ * flipped by the `ffa` control command); this constant is only the start-up default.
+ * When FFA is on, likes switch from "Special Round counter only" to "seats + credits".
  */
 export const FFA = false;

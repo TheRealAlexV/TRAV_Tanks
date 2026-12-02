@@ -9,8 +9,9 @@ import { parse, clampAim, clampPower } from '../grammar.mjs';
 import { TurnEngine } from '../turn.mjs';
 
 class FakeLedger {
-  constructor(balances = {}, teams = {}) {
+  constructor(balances = {}, teams = {}, likes = {}) {
     this.bal = new Map(Object.entries(balances));
+    this.likesBal = new Map(Object.entries(likes));
     this.teams = teams;
     this.spends = [];
   }
@@ -20,20 +21,22 @@ class FakeLedger {
     return {
       user_id: id,
       coins: this.bal.get(id) ?? 0,
-      likes: 0,
+      likes: this.likesBal.get(id) ?? 0,
       team: this.teams[id] ?? null,
     };
   }
 
   balance(userId, currency = 'coins') {
-    return currency === 'coins' ? (this.bal.get(String(userId)) ?? 0) : 0;
+    const map = currency === 'likes' ? this.likesBal : this.bal;
+    return map.get(String(userId)) ?? 0;
   }
 
   spend(userId, currency = 'coins') {
     const id = String(userId);
-    const current = this.bal.get(id) ?? 0;
+    const map = currency === 'likes' ? this.likesBal : this.bal;
+    const current = map.get(id) ?? 0;
     if (current <= 0) return false;
-    this.bal.set(id, current - 1);
+    map.set(id, current - 1);
     this.spends.push(id);
     return true;
   }
@@ -50,7 +53,7 @@ class FakeSeats {
       user_id: r.user_id,
       team: r.team,
       coins: this.ledger.balance(r.user_id),
-      likes: 0,
+      likes: this.ledger.balance(r.user_id, 'likes'),
     }));
   }
 
@@ -66,18 +69,19 @@ class FakeSeats {
   }
 }
 
-function harness({ balances = {}, rows = [] } = {}) {
+function harness({ balances = {}, likes = {}, rows = [], currency } = {}) {
   const commands = [];
   const events = [];
   let clock = 0;
 
   const teams = Object.fromEntries(rows.map((r) => [r.user_id, r.team]));
-  const ledger = new FakeLedger(balances, teams);
+  const ledger = new FakeLedger(balances, teams, likes);
   const seats = new FakeSeats(ledger, rows);
   const eng = new TurnEngine({
     ledger,
     seats,
     now: () => clock,
+    config: currency ? { currency } : undefined,
     onCommand: (i, msg) => commands.push({ i, ...msg }),
     onEvent: (name, data = {}) => events.push({ name, ...data }),
   });
@@ -479,4 +483,56 @@ test('11. an accepted fire charges once and advances', async () => {
   assert.equal(h.eng.player, 'b1');
   assert.equal(h.named('turn_ended').length, 1);
   console.log('   accepted fire: one charge, turn advanced to team B');
+});
+
+test('12. FFA: a like is the credit; 30s clock, same-team pass and three-timeout forfeit are identical', () => {
+  // Same engine, same clock: only the currency changes (the bridge sets
+  // cfg.currency = 'likes' when FFA is on; wiring.mjs asserts that).
+  const h = harness({
+    likes: { p1: 1, p2: 1 },
+    rows: [
+      { user_id: 'p1', team: 'A' },
+      { user_id: 'p2', team: 'A' },
+    ],
+    currency: 'likes',
+  });
+  h.eng.start();
+
+  assert.equal(h.eng.team, 'A');
+  assert.equal(h.eng.player, 'p1');
+  assert.equal(h.eng.turnMs, 30_000, 'the turn is still 30s in FFA');
+  assert.equal(h.eng.deadline - h.eng.turnStartedAt, 30_000);
+  assert.equal(h.ledger.balance('p1', 'likes'), 1);
+
+  h.at(30_000);
+  h.eng.tick();
+  assert.equal(h.eng.player, 'p2', 'a timeout passes within the team');
+  assert.equal(h.eng.team, 'A');
+  assert.equal(h.eng.deadline - h.eng.turnStartedAt, 30_000, 'the next turn is a fresh 30s');
+  assert.equal(h.ledger.balance('p1', 'likes'), 0, 'the timeout spent exactly one like');
+  assert.equal(h.ledger.balance('p2', 'likes'), 1);
+
+  // Three timeouts on the same viewer: three likes spent, then the forfeit shot.
+  const f = harness({
+    likes: { solo: 3, b1: 1 },
+    rows: [
+      { user_id: 'solo', team: 'A' },
+      { user_id: 'b1', team: 'B' },
+    ],
+    currency: 'likes',
+  });
+  f.eng.start();
+  for (const ms of [30_000, 60_000, 90_000]) {
+    f.at(ms);
+    f.eng.tick();
+  }
+
+  assert.equal(f.commands.length, 3);
+  assert.deepEqual(f.commands.map((c) => [c.t, c.i]), [['aim', 0], ['power', 0], ['fire', 0]]);
+  assert.equal(f.commands[0].a, 2);
+  assert.equal(f.commands[1].p, 10);
+  assert.equal(f.named('turn_ended').at(-1).reason, 'forfeit');
+  assert.equal(f.eng.team, 'B');
+  assert.equal(f.ledger.balance('solo', 'likes'), 0, 'three timeouts spent three likes');
+  console.log('   FFA: one like per timeout, same-team pass, then the a:2 p:10 forfeit');
 });

@@ -60,6 +60,8 @@ export function createBridge(config = {}) {
     gameUrl: config.gameUrl ?? process.env.GAME_WS_URL ?? 'ws://127.0.0.1:8090/game',
     bridgeToken: config.bridgeToken ?? process.env.TANKTOK_BRIDGE_TOKEN ?? null,
     dbPath: config.dbPath ?? process.env.TANKTOK_DB ?? DEFAULT_DB_PATH,
+    // Free For All (bridge-side economy mode): one like seats, one like buys a
+    // turn. Off by default; toggled at runtime by the `ffa` control command.
     ffa: config.ffa ?? FFA,
     log: config.log ?? ((line) => console.log(`[bridge] ${line}`)),
     WebSocketImpl: config.WebSocketImpl,
@@ -71,6 +73,13 @@ export function createBridge(config = {}) {
   const store = open(cfg.dbPath);
   const seats = new Seats(store);
   const ledger = new Ledger(store, { seats, ffa: cfg.ffa });
+
+  // Runtime economy mode. `ffa` is owned here, not by the game: the game keeps
+  // running single/two; FFA only changes which currency buys seats and turns.
+  // Toggling off does not destroy banked likes: they stay in the ledger and are
+  // spendable again the moment FFA is turned back on.
+  const state = { ffa: Boolean(cfg.ffa) };
+  ledger.ffa = state.ffa;
 
   // Turn commands arrive as {t, i, ...} where i is the engine's tank index
   // (A = 0, B = 1). Translate to the game's index for that team, in case a
@@ -199,6 +208,9 @@ export function createBridge(config = {}) {
   const turn = new TurnEngine({
     ledger,
     seats,
+    // FFA buys turns with likes; normal play keeps coins. Flipped at runtime by
+    // the `ffa` control command.
+    config: { currency: state.ffa ? 'likes' : 'coins' },
     onCommand: (_i, msg) => {
       // aim/power/fire resolve to the game's ack. Remember the aim only when
       // the game took it; a refused (or offline) aim is not the viewer's aim.
@@ -233,6 +245,15 @@ export function createBridge(config = {}) {
     ledger,
     store,
     limit: SPECIAL_ROUND_LIKES,
+    // Likes are money only in Free For All. Off, they just feed the counter.
+    credits: () => state.ffa,
+    onCredit: (ids) => {
+      // A like can buy the turn for whoever is aiming: start that team only if
+      // one of the credited viewers is on it (never start a broke, idle team).
+      if (!ids.length || turn.running) return;
+      const aiming = aimingTurn() !== null ? teamLetter(game.state.turn) : null;
+      if (aiming && ids.some((id) => ledger.get(id)?.team === aiming)) ensureTurn(aiming);
+    },
     onSpecial: (at, total) => {
       log(`special_round at ${at} likes`);
       game.command({ t: 'effect', kind: 'special' });
@@ -324,6 +345,17 @@ export function createBridge(config = {}) {
       return { ok: true, detail: { scope, rows } };
     }
 
+    if (cmd === 'ffa') {
+      // Omitting `on` flips the current mode (the console button's contract).
+      const on = msg.on === undefined || msg.on === null
+        ? !state.ffa
+        : [true, 1, '1', 'on', 'true', 'yes'].includes(msg.on);
+      state.ffa = Boolean(on);
+      ledger.ffa = state.ffa;
+      turn.cfg.currency = state.ffa ? 'likes' : 'coins';
+      return { ok: true, detail: { ffa: state.ffa, currency: turn.cfg.currency } };
+    }
+
     return { ok: false, detail: { reason: `unknown command ${cmd}` } };
   }
 
@@ -405,6 +437,11 @@ export function createBridge(config = {}) {
      * before the first turn starts (and re-measured after a reconnect). */
     const payload = { now: Date.now() };
 
+    // Economy mode is published so every page can label the count truthfully:
+    // in FFA the number beside a viewer is likes, not coins.
+    payload.ffa = state.ffa;
+    payload.currency = state.ffa ? 'likes' : 'coins';
+
     // 1. Viewers roster
     const roster = seats.roster();
     const currentController = turn.running ? turn.controller() : null;
@@ -416,7 +453,7 @@ export function createBridge(config = {}) {
         name: r.display_name || String(r.user_id),
         id: String(r.user_id),
         team: r.team === 'A' ? 0 : 1,
-        credits: ledger.balance(r.user_id, 'coins'),
+        credits: ledger.balance(r.user_id, state.ffa ? 'likes' : 'coins'),
         follower,
         bot,
         up: currentController != null && String(r.user_id) === String(currentController),
@@ -432,7 +469,7 @@ export function createBridge(config = {}) {
         name: store.displayName(currentController) ?? String(currentController),
         id: String(currentController),
         team,
-        credits: ledger.balance(currentController, 'coins'),
+        credits: ledger.balance(currentController, state.ffa ? 'likes' : 'coins'),
         follower,
         bot: false,
       };
@@ -679,6 +716,7 @@ export function createBridge(config = {}) {
 
   const bridge = {
     cfg,
+    state,
     store,
     seats,
     ledger,
