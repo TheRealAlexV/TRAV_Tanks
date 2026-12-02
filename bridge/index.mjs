@@ -26,12 +26,24 @@ import { LikeBank } from './likes.mjs';
 import {
   DEFAULT_DB_PATH,
   ROSE_GIFT_ID,
+  HEART_ME_GIFT_ID,
+  HEART_ME_FLEX_GIFT_ID,
   FUTURE_ENCOUNTER_GIFT_ID,
   MONEY_GUN_GIFT_ID,
   MONEY_GUN_HEARTS,
   FFA,
   PHASE_STUCK_MS,
 } from './config.mjs';
+import { CATALOGUE, verifyGiftIds } from './catalogue.mjs';
+
+/** Gift ids the bridge keys on, checked against the committed snapshot. */
+const CONFIGURED_GIFTS = [
+  { name: 'Rose', id: ROSE_GIFT_ID },
+  { name: 'Heart Me', id: HEART_ME_GIFT_ID },
+  { name: 'Heart Me Flex', id: HEART_ME_FLEX_GIFT_ID },
+  { name: 'Money Gun', id: MONEY_GUN_GIFT_ID },
+  { name: 'Future Encounter', id: FUTURE_ENCOUNTER_GIFT_ID },
+];
 
 /** Likes that fire one Special Round (PLAN 5.8). */
 export const SPECIAL_ROUND_LIKES = 1000;
@@ -774,6 +786,14 @@ export function createBridge(config = {}) {
   let phaseAlert = false;
 
   async function start() {
+    // A stale or wrong id is a stream-time no-op; say so before going live.
+    log(`gift catalogue snapshot: ${CATALOGUE.snapshot_date}`);
+    const ageDays = Math.floor((Date.now() - Date.parse(CATALOGUE.snapshot_date)) / 86_400_000);
+    if (ageDays > 180) log(`gift catalogue snapshot is ${ageDays} days old — re-verify gift ids`);
+    const { missing } = verifyGiftIds(CONFIGURED_GIFTS, log);
+    if (missing.length) {
+      throw new Error(`configured gift id missing from catalogue snapshot: ${missing.join(', ')}`);
+    }
     ticker = setInterval(pump, TICK_MS);
     await Promise.all([tikbox.start(), game.start()]);
     publishOverlay();

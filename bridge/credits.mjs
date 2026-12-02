@@ -15,6 +15,7 @@ import {
   CURRENCIES,
 } from './config.mjs';
 import { Seats } from './seats.mjs';
+import { checkGiftDiamonds } from './catalogue.mjs';
 
 const ZERO = Object.freeze({ coins: 0, likes: 0, seated_at: null, team: null });
 
@@ -53,6 +54,8 @@ export class Ledger {
     const userId = String(event.user_id);
     const before = this.get(userId);
     const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
+    // A re-priced gift is a signal, not a crash: report it once per id.
+    checkGiftDiamonds(event.gift_id, event.diamond_count, this.log);
     const dedupe = mark.noId ? 'no_id' : 'ok';
 
     // A Future Encounter is a purchase, not a coin deposit: its 1000 coins are

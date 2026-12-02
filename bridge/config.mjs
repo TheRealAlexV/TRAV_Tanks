@@ -25,12 +25,17 @@ export const MONEY_GUN_HEARTS = 1;
 export const STEAL_COINS = 1000;
 
 /**
- * TikTok gift id for "Future Encounter" (1000 coins, one turn steal, PLAN 5.9).
- * PLAN says to resolve this at build time; it must match the id TikTok sends in
- * `gift_id`. Keying the steal on the gift id (not on `coins === 1000`) means a
- * lucky 1000-coin gift can never be mistaken for a steal again.
+ * TikTok gift id for "Future Encounter" (1500 diamonds, one turn steal,
+ * PLAN 5.9). Verified against the live catalogue; 9978 is absent from it and
+ * resolved to nothing, so the steal silently never fired. Keying the steal on
+ * the gift id (not on `coins === 1000`) means a lucky 1000-coin gift can never
+ * be mistaken for a steal again.
  */
-export const FUTURE_ENCOUNTER_GIFT_ID = 9978;
+export const FUTURE_ENCOUNTER_GIFT_ID = 10668;
+
+/** TikTok gift id for "Heart Me Flex" (99 diamonds). Not keyed on; the shell
+ * menu opens for any gift priced 90-199 coins, whatever its id. */
+export const HEART_ME_FLEX_GIFT_ID = 10802;
 
 /** A state frame older than this is stale: never bill or unseat on it. */
 export const STATE_STALE_MS = 5_000;

@@ -274,6 +274,25 @@ test('3a. Future Encounter keys on the gift id and banks no coins', () => {
   db.cleanup();
 });
 
+test('3a-id. the steal fires on Future Encounter 10668 and never on stale 9978', () => {
+  const db = freshDb();
+  const store = open(db.path);
+  const ledger = new Ledger(store);
+  assert.equal(FUTURE_ENCOUNTER_GIFT_ID, 10668, 'verified catalogue id');
+  // The verified future-encounter gift, priced in diamonds on the event.
+  const real = ledger.applyGift({
+    id: 'fe-real', user_id: 'amy', gift_id: 10668, diamond_count: 1500,
+  });
+  assert.equal(real.purchase, 'steal');
+  assert.equal(ledger.balance('amy'), 0);
+  // 9978 is absent from the catalogue: it must not steal, whatever it costs.
+  const stale = ledger.applyGift({ id: 'fe-stale', user_id: 'bob', gift_id: 9978, coins: STEAL_COINS });
+  assert.equal(stale.purchase, undefined);
+  assert.equal(ledger.balance('bob'), 10, 'stale id is ordinary coins, not a steal');
+  store.close();
+  db.cleanup();
+});
+
 test('3b. a same-team steal is refused with a reason and no power pin', () => {
   const h = makeEngine({
     balances: { p1: 2, mate: 2 }, teams: { p1: 'A', mate: 'A' }, rows: [

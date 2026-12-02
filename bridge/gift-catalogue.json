@@ -1,0 +1,17 @@
+{
+  "snapshot_date": "2026-12-02",
+  "source": "TikTok live gift catalogue, live-gift-details.json from the web discovery API (verified table supplied by the operator). Only the gifts this bridge keys on are kept here.",
+  "gifts": [
+    { "id": 5655, "name": "Rose", "diamonds": 1 },
+    { "id": 7934, "name": "Heart Me", "diamonds": 1 },
+    { "id": 10802, "name": "Heart Me Flex", "diamonds": 99 },
+    { "id": 7168, "name": "Money Gun", "diamonds": 500 },
+    { "id": 10668, "name": "Future Encounter", "diamonds": 1500 }
+  ],
+  "shell_menu_tier": {
+    "diamond_min": 90,
+    "diamond_max": 199,
+    "note": "The shell menu opens on gift coins in this range, not on a fixed id. Heart Me Flex is the only 99-100 diamond gift in this snapshot.",
+    "names": ["Heart Me Flex"]
+  }
+}

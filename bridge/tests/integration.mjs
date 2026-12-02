@@ -30,6 +30,7 @@ import {
 } from './harness.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
+const TEST_BRIDGE_TOKEN = 'integration-test-bridge-token';
 
 
 async function assertPortFree(port) {
@@ -51,13 +52,14 @@ async function setup() {
 
   const game = spawn('python3', ['-m', 'tanktok', '--host', '127.0.0.1', '--port', String(gamePort), '--mode', 'two'], {
     cwd: GAME_DIR,
-    // Hermetic: do not inherit the host's /etc/tanktok/*.token files, or the
-    // test's unauthenticated bridge is a plain viewer and every control is
-    // refused with 'refused-role' (which is exactly what a provisioned CT did).
+    // Hermetic: do not inherit the host's /etc/tanktok/*.token files. The
+    // bridge presents its own token, because an unauthenticated socket is a
+    // plain viewer and every control is refused with 'refused-role'.
     env: {
       ...process.env,
       PYTHONPATH: GAME_DIR,
       TANKTOK_OPERATOR_TOKEN_FILE: '/dev/null',
+      TANKTOK_BRIDGE_TOKEN: TEST_BRIDGE_TOKEN,
       TANKTOK_BRIDGE_TOKEN_FILE: '/dev/null',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -90,6 +92,7 @@ async function setup() {
       tikboxUrl: `ws://127.0.0.1:${tikbox.port}/ws`,
       streamId: STREAM,
       gameUrl: `ws://127.0.0.1:${gamePort}/game`,
+      bridgeToken: TEST_BRIDGE_TOKEN,
       dbPath: join(dir, 'tanktok.db'),
       log: () => {},
     });
