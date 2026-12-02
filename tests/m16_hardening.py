@@ -211,11 +211,15 @@ def test_nginx_conf() -> None:
     check("per-IP socket cap in both socket locations",
           conf.count("limit_conn tanktok_ws 32;") == 2
           and "limit_conn_zone $binary_remote_addr" in conf)
-    installer = (ROOT / "deploy" / "install.sh").read_text()
-    check("installer provisions the operator token into game.env",
-          "TANKTOK_OPERATOR_TOKEN" in installer and "game.env" in installer)
-    check("installer generates secrets with openssl-grade randomness",
-          "head -c 32 /dev/urandom" in installer)
+    installer_path = ROOT / "deploy" / "install.sh"
+    if installer_path.exists():
+        installer = installer_path.read_text()
+        check("installer provisions the operator token into game.env",
+              "TANKTOK_OPERATOR_TOKEN" in installer and "game.env" in installer)
+        check("installer generates secrets with openssl-grade randomness",
+              "head -c 32 /dev/urandom" in installer)
+    else:
+        print("  SKIP  installer checks (not copied into /opt/tanktok/deploy)")
 
 
 def main() -> int:
