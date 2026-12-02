@@ -9,6 +9,12 @@ export const HEART_ME_GIFT_ID = 7934;
 /** Turns granted by Heart Me. */
 export const HEART_ME_TURNS = 2;
 
+/** TikTok gift id for "Rose" (1 coin, +2s to the controller's clock). */
+export const ROSE_GIFT_ID = 5655;
+
+/** Coins a Future Encounter costs; it buys one turn steal (PLAN 5.9). */
+export const STEAL_COINS = 1500;
+
 /** Coins per turn for any gift after the seating gift. */
 export const COINS_PER_TURN = 3;
 

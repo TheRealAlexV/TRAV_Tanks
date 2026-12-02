@@ -1,6 +1,7 @@
 // The bridge: TikBox in, credits and turns out, the game on both sides.
 //
 //   TikBox gift  -> ledger.applyGift (deduped) -> seat if new -> turn credit
+//                   -> Rose extends the live clock, Future Encounter steals it
 //   TikBox chat  -> if the sender controls the turn -> grammar -> turn.feed
 //   TikBox like  -> ledger.applyLikes + Special Round counter (every 1000)
 //   turn command -> game socket;  game state -> turn.startRound on a round edge
@@ -21,7 +22,7 @@ import { TikBoxClient } from './tikbox.mjs';
 import { GameClient } from './game.mjs';
 import { ShellMenu, MENU_MS } from './menu.mjs';
 import { LikeBank } from './likes.mjs';
-import { DEFAULT_DB_PATH } from './config.mjs';
+import { DEFAULT_DB_PATH, ROSE_GIFT_ID, STEAL_COINS } from './config.mjs';
 
 /** Likes that fire one Special Round (PLAN 5.8). */
 export const SPECIAL_ROUND_LIKES = 1000;
@@ -543,6 +544,18 @@ export function createBridge(config = {}) {
     );
     events.emit('gift', { ev, res });
     noteFollow(ev);
+
+    // Turn-state gifts act on the turn that is live now, so they run before
+    // ensureTurn: a Rose must extend the current clock, and a Future Encounter
+    // must steal the current turn, never a turn this gift starts itself.
+    if (Number(ev.giftId) === ROSE_GIFT_ID) {
+      const added = turn.roses(ev.userId, ev.repeat ?? 1);
+      if (added) log(`roses: +${added}ms for ${ev.displayName ?? ev.userId}`);
+    }
+    if (Number(ev.coins ?? 0) === STEAL_COINS) {
+      if (!turn.steal(ev.userId)) log(`steal refused: ${ev.displayName ?? ev.userId}`);
+    }
+
     ensureTurn(res.team);
 
     // Shell Menu for 90..199 coin gifts
@@ -565,9 +578,8 @@ export function createBridge(config = {}) {
       }
     }
 
-    if (String(ev.userId) !== String(turn.controller())) return;
-
     // Aim/power are remembered inside onCommand only once the game acks them.
+    // turn.feed owns the controller gate: it ignores (and counts) everyone else.
     turn.feed(ev.userId, ev.text);
   }
 
