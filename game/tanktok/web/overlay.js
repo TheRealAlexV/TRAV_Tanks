@@ -1,11 +1,11 @@
 /* tanktok overlay client: shared by /turn, /roster and /shells.
  *
  * Live: connects to ws(s)://host/game and reads 0x03 STATE frames (protocol.py).
- * The bridge is not built yet, so viewer names, credits and badges are read
- * only if the state carries them (turn_viewer / viewers / shell_menu). When no
- * such data arrives within 1.5s the overlay draws the bundled demo roster and
- * keeps the DEMO tag on, so a reviewer can judge the design today.
- * ?demo=1 forces the demo, ?n=14 lengthens it to 14 seated per team.
+ * Viewer names, credits and badges come from the state's turn_viewer / viewers /
+ * shell_menu keys, which the server treats as sticky overlay state. The bundled
+ * demo roster is only drawn when no 0x03 frame ever arrived (or ?demo=1), never
+ * because a frame happens to carry no viewer fields. ?n=14 lengthens it to 14
+ * seated per team.
  */
 'use strict';
 (() => {
@@ -104,11 +104,38 @@
     };
   }
 
+  /* ------------------------------------------------------------ clock sync -- */
+  /* The bridge stamps every payload with its own epoch clock (now) and, during a
+   * turn, an absolute deadline (turn_ends_at). A frame can only ever arrive late,
+   * so (now - Date.now()) is never more than the true offset: it is the offset
+   * spoiled by however long that frame was in flight or sat in the server's
+   * sticky state. The largest value seen is therefore the tightest bound, and it
+   * works whatever the browser's clock says. A frame that is fresher than every
+   * one before it can only move the estimate forward in time, so the countdown
+   * may shorten on a correction but never lengthen.
+   *
+   * The countdown is always (deadline - serverNow), never a duration copied off
+   * a frame, so a repeated, late or dropped frame cannot move it. */
+  const clockSync = { offset: null, server: null };
+  function serverNow(st) {
+    if (st && typeof st.now === 'number') {
+      const raw = st.now - Date.now();
+      /* A step back of more than 5s is a restart or an NTP step on the server,
+       * not flight time: re-seed instead of holding the old offset. */
+      if (clockSync.server != null && st.now < clockSync.server - 5000) clockSync.offset = raw;
+      else if (clockSync.offset == null || raw > clockSync.offset) clockSync.offset = raw;
+      if (clockSync.server == null || st.now > clockSync.server) clockSync.server = st.now;
+    }
+    return clockSync.offset == null ? Date.now() : Date.now() + clockSync.offset;
+  }
+
   /* The bridge adds viewer fields to the 0x03 JSON; nothing here is required. */
   function fromState(st) {
     const roster = Array.isArray(st.viewers) ? st.viewers
       : Array.isArray(st.roster) ? st.roster : null;
-    if (!roster && !st.turn_viewer && !st.shell_menu) return null;
+    /* A frame with no viewer fields is still live truth (the bridge has simply
+     * published no roster yet), so it must NOT fall back to the demo fixture:
+     * only a page that never saw a 0x03 frame uses the demo. */
     const teams = [[], []];
     (roster || []).forEach((v, i) => {
       const raw = v.team;
@@ -121,10 +148,16 @@
       const tk = tanks.find((x) => Number(x.team) === t || x.index === t);
       return tk ? [Number(tk.hp) || 0, Number(tk.max_hp) || 3] : [0, 0];
     });
-    /* null = no turn running (payload absent); 0 = expired and holds at 00. */
+    /* null = no turn running (payload absent); 0 = expired and holds at 00.
+     * A deadline is skew-proof only once the server's own clock has been
+     * measured (`now` in the payload); against an older bridge that sends no
+     * `now`, the relative seconds are the only thing that is safe to trust. */
+    const serverMs = serverNow(st);
+    const synced = clockSync.offset != null && typeof st.now === 'number';
+    const endsAt = synced && typeof st.turn_ends_at === 'number' ? st.turn_ends_at : null;
     let seconds = null;
-    if (typeof st.turn_seconds === 'number') seconds = st.turn_seconds;
-    else if (typeof st.turn_ends_at === 'number') seconds = (st.turn_ends_at - Date.now()) / 1000;
+    if (endsAt != null) seconds = (endsAt - serverMs) / 1000;
+    else if (typeof st.turn_seconds === 'number') seconds = st.turn_seconds;
     const rawTotal = st.turn_total != null ? st.turn_total
       : st.turn_seconds_total != null ? st.turn_seconds_total
         : st.turn_duration != null ? st.turn_duration : null;
@@ -140,7 +173,7 @@
       aim: current && current.aim != null ? current.aim : null,
       power: current && current.power != null ? current.power : null,
       hearts,
-      clock: { seconds: seconds == null ? null : clamp(seconds, 0, 60), total },
+      clock: { seconds: seconds == null ? null : clamp(seconds, 0, 60), total, endsAt },
       shellMenu: st.shell_menu || null,
     };
   }
@@ -203,15 +236,30 @@
   }
 
   /* ------------------------------------------------------------- surfaces -- */
-  const clockEl = { endsAt: 0, total: 30, frozen: 0, none: false };
+  /* endsAt is this page's performance.now() at the turn's deadline. gen counts
+   * restarts (new turn, Rose, demo loop): the painted number is held monotone
+   * inside one gen and may only jump when gen moves. */
+  const clockEl = { endsAt: 0, total: 30, deadline: null, gen: 0, shown: null, shownGen: -1, none: false };
   let lastTurnKey = '';
-  let lastStateSeconds = -1;
 
-  function startClock(seconds, total) {
+  function startClock(seconds, total, deadline) {
     clockEl.none = false;
     clockEl.total = total || 30;
-    clockEl.endsAt = performance.now() + seconds * 1000;
+    clockEl.endsAt = performance.now() + (seconds == null ? 0 : seconds) * 1000;
+    clockEl.deadline = deadline == null ? null : deadline;
+    clockEl.gen += 1;
+    clockEl.shown = null;
     buildSegments(document.getElementById('segs'), clockEl.total);
+  }
+
+  /* Re-anchor onto the latest truth without a restart: the deadline decides how
+   * much is left, so this converges instead of accumulating a frame's delay. */
+  function syncClock(seconds, total, deadline) {
+    if (seconds == null) return;
+    clockEl.total = total || clockEl.total;
+    if (deadline != null) clockEl.deadline = deadline;
+    const want = performance.now() + seconds * 1000;
+    if (Math.abs(want - clockEl.endsAt) > 100) clockEl.endsAt = want;
   }
 
   function buildSegments(bar, total) {
@@ -235,7 +283,17 @@
     }
     if (timer) timer.style.opacity = '';
     const left = Math.max(0, (clockEl.endsAt - performance.now()) / 1000);
-    const shown = Math.ceil(left);
+    /* Inside one turn the number may only fall: a correction, a duplicated or a
+     * late frame must never rewind it. A new turn or a Rose bumps gen, and that
+     * is the only thing allowed to make it jump up. */
+    let shown = Math.ceil(left);
+    if (clockEl.shownGen !== clockEl.gen) {
+      clockEl.shownGen = clockEl.gen;
+      clockEl.shown = shown;
+    } else if (clockEl.shown == null || shown < clockEl.shown) {
+      clockEl.shown = shown;
+    }
+    shown = clockEl.shown == null ? 0 : clockEl.shown;
     text('secs', String(shown).padStart(2, '0'));
     const urgent = left <= 10 && left > 0;
     if (timer) timer.classList.toggle('urgent', urgent);
@@ -296,25 +354,30 @@
     text('creditsNum', String(credits));
     identicon(document.getElementById('avatar'), p ? p.name : 'waiting', team);
 
-    const c = m.clock || { seconds: null, total: 30 };
+    const c = m.clock || { seconds: null, total: 30, endsAt: null };
     const timer = document.getElementById('timer');
-    if (c.seconds == null) {
+    if (c.seconds == null && c.endsAt == null) {
       clockEl.none = true;                 // no turn: draw no clock, not a frozen 30
       clockEl.endsAt = 0;
+      clockEl.deadline = null;
       clockEl.total = c.total || 30;
-      lastStateSeconds = -1;
+      clockEl.gen += 1;
+      clockEl.shown = null;
       lastTurnKey = '';
       if (timer) timer.style.opacity = '0.45';
     } else {
       clockEl.none = false;
       const key = [m.round, m.current ? m.current.name : ''].join('|');
-      const left = (clockEl.endsAt - performance.now()) / 1000;
-      const fresh = c.seconds !== lastStateSeconds;
-      lastStateSeconds = c.seconds;
-      /* Forward corrections and new turns restart it; it never rewinds on the same turn. */
-      if (key !== lastTurnKey || (fresh && c.seconds > left + 2.5)) {
+      /* A different deadline is a genuinely different wait: a new turn, or the
+       * same turn extended by Roses. Only that (or a new controller/round)
+       * restarts the countdown; every other frame just re-anchors it. */
+      const restart = key !== lastTurnKey || clockEl.endsAt === 0
+        || (c.endsAt != null && c.endsAt !== clockEl.deadline);
+      if (restart) {
         lastTurnKey = key;
-        startClock(c.seconds, c.total);
+        startClock(c.seconds, c.total, c.endsAt);
+      } else {
+        syncClock(c.seconds, c.total, c.endsAt);
       }
     }
     const demoTag = document.getElementById('demoTag');
@@ -594,5 +657,7 @@
     if (page === 'shells') setInterval(tickShells, 100);
   }
 
-  window.tanktokOverlay = { apply, demoModel, identicon };
+  /* parse() is exposed for the clock tests: it turns a raw 0x03 state into the
+   * model apply() paints, so a test can replay frames without a browser. */
+  window.tanktokOverlay = { apply, demoModel, identicon, parse: fromState };
 })();

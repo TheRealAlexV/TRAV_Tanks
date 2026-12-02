@@ -94,11 +94,18 @@ test('overlay turn_total follows Roses: 30 -> 40 -> 60 cap, null when idle', () 
     assert.equal(p.turn_total, 30);
     assert.ok(p.turn_seconds > 29.9 && p.turn_seconds <= 30);
     assert.ok(p.turn_seconds <= p.turn_total, 'seconds must never exceed the bar total');
+    /* The page times the turn from these two, so they must be the same instant
+     * measured two ways: an absolute deadline and the server's own clock. */
+    assert.equal(typeof p.now, 'number', 'the payload carries the server clock');
+    assert.ok(Math.abs(p.now - Date.now()) < 2000, `now must be epoch ms, got ${p.now}`);
+    assert.equal(p.turn_ends_at, t.deadline, 'the deadline is published absolute');
+    assert.ok(Math.abs(p.turn_seconds - (p.turn_ends_at - p.now) / 1000) < 0.01);
 
     t.roses('42', 5); // +10s
     p = bridge.overlayPayload();
     assert.equal(p.turn_total, 40);
     assert.ok(p.turn_seconds > 30 && p.turn_seconds <= 40);
+    assert.equal(p.turn_ends_at, base + 40_000, 'five Roses move the deadline exactly +10s');
 
     t.roses('42', 20); // +40s requested, engine caps at 60
     p = bridge.overlayPayload();

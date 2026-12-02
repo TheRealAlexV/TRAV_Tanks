@@ -53,8 +53,6 @@ DT = 1.0 / 30.0
 STATE_INTERVAL = 1.0 / 4.0
 # A finished match goes back on air by itself after this long (no dead air).
 RESTART_DELAY = 8.0
-# Overlay keys nobody refreshes are stale and must stop painting the screen.
-OVERLAY_TTL = 5.0
 MAX_INBOUND = 1 << 20
 MAX_OUTBOUND = 1 << 20
 HEADER_LIMIT = 64 * 1024
@@ -203,12 +201,12 @@ class Server:
         self._last_state_at = 0.0
         # Overlay: keys the bridge published with {"t":"overlay"}. Merged into every
         # 0x03 state so the overlays read one frame, never a second channel.
+        # Sticky state, not a heartbeat: only a match end/restart or an operator
+        # reset clears it, so silence never blanks a live overlay.
         self.overlay: dict = {}
         self._refused_at: dict[str, float] = {}
         self._control_refused_at: dict[int, float] = {}
         self.rng = random.Random()
-        # Overlay freshness: ``_overlay_at`` is the server clock at the last publish.
-        self._overlay_at = 0.0
         self.clock = time.monotonic()     # the clock the loop (or a test) drives
         # Bots: one driver per tank index, and whether it currently holds the seat.
         self._bots: list = []
@@ -357,6 +355,7 @@ class Server:
             self.arena.battle = self.arena.app.stack[-1]
         self._last_state_json = None
         self._finished_at = None
+        self._clear_overlay("match restart")
         self._attach_bots()
 
     def _attach_bots(self) -> None:
@@ -416,21 +415,20 @@ class Server:
             return
         if self._finished_at is None:
             self._finished_at = now
+            self._clear_overlay("match end")
         elif not self.paused and now - self._finished_at >= RESTART_DELAY:
             self.log("match: restarting after finished")
             self._start_match(self.mode)
 
-    def _expire_overlay(self, now: float) -> None:
-        """Drop overlay keys the bridge stopped refreshing, logging it exactly once (S6)."""
-        if self.overlay and now - self._overlay_at >= OVERLAY_TTL:
+    def _clear_overlay(self, reason: str) -> None:
+        """Drop the overlay on an explicit event; silence alone never clears it."""
+        if self.overlay:
             self.overlay.clear()
-            self.log(f"overlay: cleared after {OVERLAY_TTL:.0f}s of silence")
+            self.log(f"overlay: cleared ({reason})")
+            self._last_state_json = None
 
     def state_payload(self, now: float | None = None) -> dict:
         """One state frame: the arena's view, the bridge overlay, and server truth."""
-        if now is None:
-            now = self.clock
-        self._expire_overlay(now)
         state = self.arena.state()
         if self.overlay:
             state.update(self.overlay)
@@ -629,6 +627,9 @@ class Server:
             self.log(f"client {client.addr[0]}:{client.addr[1]} websocket open ({client.role})")
             self._send(client, response)
             self._snapshot(client)
+            # State goes out on connect, not only on the next change: an OBS
+            # source opened mid-stream must paint live overlay data at once.
+            self._push_state(self.clock)
             return
 
         if method != "GET":
@@ -777,7 +778,6 @@ class Server:
             payload = command.get("data")
             if isinstance(payload, dict):
                 self.overlay.update(payload)
-                self._overlay_at = self.clock
                 self._push_state(self.clock)
         elif kind == "effect":
             reply = self._effect(command)
@@ -879,6 +879,11 @@ class Server:
         if detail is not None:
             reply["detail"] = detail
         self._reply(client, reply)
+        # An operator reset is an explicit end: the ledger is starting over, so
+        # the stale roster must not keep painting until the bridge republishes.
+        if entry["cmd"] == "reset" and reply["ok"]:
+            self._clear_overlay("operator reset")
+            self._push_state(self.clock)
 
     def _expire_pending(self, now: float) -> None:
         for cid, entry in list(self._pending.items()):

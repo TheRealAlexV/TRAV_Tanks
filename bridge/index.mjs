@@ -336,6 +336,7 @@ export function createBridge(config = {}) {
     url: cfg.gameUrl,
     token: cfg.bridgeToken,
     log,
+    WebSocketImpl: cfg.WebSocketImpl,
     onStatus: (s) => events.emit('game_status', s),
     onText: (msg) => {
       if (msg.t === 'control') answerControl(msg);
@@ -384,15 +385,23 @@ export function createBridge(config = {}) {
     url: cfg.tikboxUrl,
     streamId: cfg.streamId,
     log,
+    WebSocketImpl: cfg.WebSocketImpl,
     onStatus: (s) => events.emit('tikbox_status', s),
     onEvent: (ev) => onEvent(ev),
   });
 
   /** Build and send the live overlay data payload to the game server. */
   let lastOverlayJson = '';
+  let lastOverlayAt = 0;
+  // A change is sent once, but the current payload is also republished on this
+  // beat regardless of dedupe: a client that missed a frame recovers within 2s.
+  const OVERLAY_HEARTBEAT_MS = 2000;
   let closing = false; // late acks must not touch a finalized store
   function buildOverlayPayload() {
-    const payload = {};
+    /* The page needs this to measure the offset between its own clock and the
+     * server's. Every payload carries it, turn or not, so the offset is known
+     * before the first turn starts (and re-measured after a reconnect). */
+    const payload = { now: Date.now() };
 
     // 1. Viewers roster
     const roster = seats.roster();
@@ -432,10 +441,14 @@ export function createBridge(config = {}) {
       payload.turn_viewer = null;
     }
 
-    // 3. Turn deadline / seconds
+    // 3. Turn deadline. `turn_ends_at` is the truth (absolute, epoch ms); the
+    // page subtracts its offset-corrected clock from it. `turn_seconds` is the
+    // same thing as a snapshot relative to `now`, kept for older readers: a
+    // snapshot is only correct at the moment it was taken, so nothing on the
+    // display path should re-anchor a countdown to it.
     if (turn.running && turn.deadline) {
       payload.turn_ends_at = turn.deadline;
-      payload.turn_seconds = Math.max(0, (turn.deadline - Date.now()) / 1000);
+      payload.turn_seconds = Math.max(0, (turn.deadline - payload.now) / 1000);
       // Bar length: base 30s plus Roses, capped at 60s by the turn engine.
       payload.turn_total = turn.turnMs / 1000;
     } else {
@@ -474,8 +487,10 @@ export function createBridge(config = {}) {
     if (closing) return;
     const data = buildOverlayPayload();
     const str = JSON.stringify(data);
-    if (str === lastOverlayJson) return;
+    const now = Date.now();
+    if (str === lastOverlayJson && now - lastOverlayAt < OVERLAY_HEARTBEAT_MS) return;
     lastOverlayJson = str;
+    lastOverlayAt = now;
     events.emit('overlay', data);
     game.command({ t: 'overlay', data });
   }
