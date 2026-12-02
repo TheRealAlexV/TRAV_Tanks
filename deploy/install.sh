@@ -115,6 +115,7 @@ else
 fi
 install -m 0644 -o root -g root "$SRC/deploy/README.md" "$PREFIX/deploy/README.md"
 install -m 0644 -o root -g root "$SRC/deploy/nginx-tanktok.conf" "$PREFIX/deploy/nginx-tanktok.conf"
+install -m 0755 -o root -g root "$SRC/deploy/install.sh" "$PREFIX/deploy/install.sh"
 
 # One consistent owner for every copied tree, re-applied on every run: a re-run
 # must never leave a half-root-owned deployment behind. ProtectSystem=strict in
