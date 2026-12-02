@@ -50,14 +50,23 @@ export class Ledger {
     let delta;
 
     const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
+    const heart = Number(event.gift_id) === HEART_ME_GIFT_ID;
     if (before.seated_at == null) {
-      this.seats.join(userId);
-      seated = true;
       // Seating costs the first coin and grants one turn; every 3 coins after
       // that buys another turn. Heart Me stays +2 on top of that.
-      delta = SEAT_TURNS + Math.floor(Math.max(0, giftCoins - 1) / COINS_PER_TURN);
-      if (Number(event.gift_id) === HEART_ME_GIFT_ID) delta += HEART_ME_TURNS;
-    } else if (Number(event.gift_id) === HEART_ME_GIFT_ID) {
+      delta = heart
+        ? SEAT_TURNS + HEART_ME_TURNS
+        : Math.max(0, giftCoins) >= 1
+          ? SEAT_TURNS + Math.floor(Math.max(0, giftCoins - 1) / COINS_PER_TURN)
+          : 0;
+      // A seat nobody can pay a turn from is an actor who cannot shoot: exactly
+      // the state that froze the arena. No credit, no seat.
+      if (delta < 1) {
+        return { status: 'credited', user_id: userId, team: null, seated: false, added: 0, coins: before.coins };
+      }
+      this.seats.join(userId);
+      seated = true;
+    } else if (heart) {
       delta = HEART_ME_TURNS;
     } else {
       delta = Math.floor(giftCoins / COINS_PER_TURN);
@@ -97,7 +106,15 @@ export class Ledger {
         likes: Number(before.likes ?? 0),
       };
     }
-    if (before.seated_at == null) this.seats.join(id);
+    if (before.seated_at == null) {
+      // One like is one turn in FFA, so a viewer whose likes still cannot buy a
+      // turn gets no seat: a broke seat can hold a turn nobody can shoot.
+      const pending = clampCap(Number(before.likes ?? 0) + Math.max(0, Math.trunc(Number(likeCount) || 0)), this.cap);
+      if (pending < 1) {
+        return { status: 'credited', user_id: id, team: before.team, seated: false, added: 0, likes: Number(before.likes ?? 0) };
+      }
+      this.seats.join(id);
+    }
 
     const row = this.get(id);
     const likes = clampCap(row.likes + Math.max(0, Math.trunc(Number(likeCount) || 0)), this.cap);

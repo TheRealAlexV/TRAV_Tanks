@@ -35,6 +35,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import random
 import selectors
 import socket
@@ -44,15 +45,24 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+from tanks.scenes.battle import BattleScene
+
 from . import bots, effects, operator as opauth, protocol
 from .arena import Arena
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
-DT = 1.0 / 30.0
+# Steps per wall-clock second. Unset = 30 Hz (real time). A soak test sets a
+# higher rate so a round costs milliseconds instead of seconds.
+DT = 1.0 / float(os.environ.get("TANKTOK_HZ", "30"))
+# Bot think delay in WALL seconds (BotDriver compares against the loop's
+# monotonic clock). Unset = the BotConfig default, 3-7s. A soak sets it low so a
+# turn costs milliseconds; the live stream wants the human-ish pause.
+BOT_DELAY = float(os.environ.get("TANKTOK_BOT_DELAY", "0") or 0)
 STATE_INTERVAL = 1.0 / 4.0
 # A finished match goes back on air by itself after this long (no dead air).
-RESTART_DELAY = 8.0
+# Beat between a finished match and the next one. Unset = 8s.
+RESTART_DELAY = float(os.environ.get("TANKTOK_RESTART_DELAY", "8"))
 MAX_INBOUND = 1 << 20
 MAX_OUTBOUND = 1 << 20
 HEADER_LIMIT = 64 * 1024
@@ -351,6 +361,16 @@ class Server:
                 self.arena.app._swap(scene)
             except Exception as exc:
                 self.log(f"mode switch: scene swap failed: {exc}")
+        top = self.arena.app.stack[-1] if self.arena.app.stack else None
+        if not isinstance(top, BattleScene):
+            # ``app.goto`` silently drops a scene while a fade is already in
+            # flight, so the swap above can land the *old* screen. The arena then
+            # has no world to describe, every state frame fails, and the match is
+            # frozen while the process still looks healthy. Land the new battle
+            # scene ourselves.
+            self.log(f"match: landing the new battle scene (top was {type(top).__name__})")
+            self.arena.app.transition = None
+            self.arena.app._swap(BattleScene(self.arena.app, self.arena.session))
         if self.arena.app.stack:
             self.arena.battle = self.arena.app.stack[-1]
         self._last_state_json = None
@@ -366,37 +386,130 @@ class Server:
         """
         self._bots = []
         self._bot_turn = None
+        # Turn key a tank's bench was taken in. A bench outlives its turn when
+        # the game cannot advance (a refused fire leaves the human unable to
+        # shoot), so the bench must be re-armed at every turn start.
+        self._bench_key = {}
         if self.mode != "two":
             self._bot_attached = []
             return
-        self._bots = [bots.BotDriver(self.arena, index, bots.BotConfig(seed=0))
-                      for index in (0, 1)]
+        self._bots = [
+            bots.BotDriver(self.arena, index, self._bot_config())
+            for index in (0, 1)
+        ]
         # A seat an operator is holding stays empty: a bot must never fight a human.
         self._bot_attached = [self.takeover != index for index in (0, 1)]
 
+    @staticmethod
+    def _turn_key(state: dict) -> tuple | None:
+        """The turn a state frame is asking for, or None when it asks for none."""
+        if state.get("phase") != "AIMING" or state.get("turn") is None:
+            return None
+        return (state.get("round"), state.get("turn"))
+
+    @staticmethod
+    def _bot_config() -> bots.BotConfig:
+        cfg = bots.BotConfig(seed=0)
+        if BOT_DELAY > 0:
+            cfg.min_delay = BOT_DELAY
+            cfg.max_delay = BOT_DELAY
+        return cfg
+
     def _human_drive(self, index: int | None) -> None:
-        """A viewer took this tank's seat for the rest of the turn: bench its bot."""
+        """A viewer took this tank's seat for this turn: bench its bot."""
         if index is None or not 0 <= index < len(self._bots):
             return
         if self._bot_attached[index]:
             self._bot_attached[index] = False
+            try:
+                key = self._turn_key(self.arena.state())
+            except Exception:
+                key = None
+            self._bench_key[index] = key
             self.log(f"bot: tank {index} detached (human took the seat)")
 
+    def _control_queue(self):
+        """The battle scene's inbound control queue, or None when there is none."""
+        try:
+            net = self.arena.session.config.net
+        except Exception:
+            return None
+        return net if hasattr(net, "inbox") else None
+
+    def _unstall(self) -> int:
+        """Unblock control flow for the tank the game is waiting on.
+
+        Two things can leave a turn with no actor. The bench (an accepted aim
+        detaches the bot for the rest of the turn), and a stale queue entry: the
+        scene stops reading its inbox at the first ``fire`` that names another
+        tank, so one mis-timed shot blocks every later command, including the
+        bot's own. Both are cleared here, and a ``skip`` forces the stalled tank's
+        turn to forfeit so the match moves on whatever the queue held.
+        """
+        net = self._control_queue()
+        if net is None:
+            return 0
+        try:
+            state = self.arena.state()
+        except Exception:
+            return 0
+        current = state.get("turn")
+        dropped = 0
+        if state.get("phase") == "AIMING" and current is not None:
+            for msg in list(getattr(net, "inbox", ())):
+                if msg.get("t") in ("aim", "power", "fire", "skip") and msg.get("i") != current:
+                    net.inbox.remove(msg)
+                    dropped += 1
+            net.inbox.append({"t": "skip", "i": current})
+        return dropped
+
+    def _unseat(self, index: int | None) -> bool:
+        """Put the bot back and force the stalled turn forward.
+
+        A bench taken by an accepted aim is only undone when the turn ends, so a
+        game that refuses the human's fire leaves a tank nobody drives. This is
+        the deterministic way out: re-attach the bot, clear anything that blocks
+        the control queue, and skip the turn the game is stuck on.
+        """
+        if index is None or not 0 <= index < len(self._bots):
+            return False
+        if self.takeover == index:          # an operator holds that seat on purpose
+            return False
+        dropped = self._unstall()
+        self._bench_key.pop(index, None)
+        reattached = not self._bot_attached[index]
+        if reattached:
+            self._bot_attached[index] = True
+        self.log(
+            f"bot: tank {index} re-attached (stall: human unseated)"
+            if reattached
+            else f"bot: tank {index} skip forced (stall, {dropped} stale control dropped)"
+        )
+        return True
+
     def _bot_runtime(self, now: float) -> None:
-        """Step every attached bot once, and hand a seat back when its turn ends."""
+        """Step every attached bot once, and hand a seat back at the next turn."""
         if not self._bots:
             return
         try:
             state = self.arena.state()
         except Exception:
             return
-        turn = state.get("turn") if state.get("phase") == "AIMING" else None
-        if turn != self._bot_turn:
-            ended, self._bot_turn = self._bot_turn, turn
-            if ended is not None and ended < len(self._bots) \
-                    and not self._bot_attached[ended] and self.takeover != ended:
-                self._bot_attached[ended] = True
-                self.log(f"bot: tank {ended} re-attached (turn over)")
+        key = self._turn_key(state)
+        turn = key[1] if key is not None else None
+        if key != self._bot_turn:
+            self._bot_turn = key
+            # Scoped to its turn: a bench taken in an earlier turn is over, and a
+            # tank that is not the one the game is waiting on has no human owner
+            # in this turn either. Both get their bot back.
+            for index in range(len(self._bots)):
+                if self._bot_attached[index] or self.takeover == index:
+                    continue
+                if index == turn and self._bench_key.get(index) == key:
+                    continue                # the human is driving this turn
+                self._bot_attached[index] = True
+                self._bench_key.pop(index, None)
+                self.log(f"bot: tank {index} re-attached (turn over)")
         for index, driver in enumerate(self._bots):
             if self._bot_attached[index]:
                 try:
@@ -409,7 +522,13 @@ class Server:
         try:
             finished = bool(self.arena.state().get("finished"))
         except Exception:
-            return
+            # The result scene has no battle world to describe, so ``state``
+            # raises once the match has landed on it. That is finished, not
+            # unknown: returning here left the arena on the result screen for
+            # ever, and every later state frame with it.
+            if not getattr(self.arena.session, "over", False):
+                return
+            finished = True
         if not finished:
             self._finished_at = None
             return
@@ -803,6 +922,14 @@ class Server:
             else:
                 self._human_drive(index)
             self._reply(client, reply)
+        elif kind == "unseat":
+            if not self._may_control(client):
+                self._refuse(client, f"role '{client.role}' may not unseat a tank")
+                self._reply(client, {"ok": False, "cmd": kind, "reason": "refused-role"})
+                return
+            index = self._command_index(command)
+            ok = self._unseat(index)
+            self._reply(client, {"ok": ok, "cmd": kind, "i": index})
         elif kind in CONTROL_COMMANDS:
             self._relay_control(client, kind, command)
         elif kind in ("pause", "resume", "takeover", "release", "inject", "mode"):

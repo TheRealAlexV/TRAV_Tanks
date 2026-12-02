@@ -63,6 +63,7 @@ export function createBridge(config = {}) {
     // Free For All (bridge-side economy mode): one like seats, one like buys a
     // turn. Off by default; toggled at runtime by the `ffa` control command.
     ffa: config.ffa ?? FFA,
+    turn: config.turn ?? {},
     log: config.log ?? ((line) => console.log(`[bridge] ${line}`)),
     WebSocketImpl: config.WebSocketImpl,
   };
@@ -114,8 +115,11 @@ export function createBridge(config = {}) {
   function maybeStart(team, round) {
     if (turn.running) return false;
     if (!seats.roster().some((r) => r.team === team)) return false;   // bots own it
-    turn.start(team);
-    log(`round ${round}: turn on team ${team}${restartEdge ? ' (match restarted)' : ''}`);
+    const player = turn.start(team);
+    // A team that cannot pay starts nothing: its forfeit shot (if the game takes
+    // it) advances the game, and the AIMING edge starts the next team's turn.
+    if (!player) return false;
+    log(`round ${round}: turn on team ${team}${restartEdge ? ' (match restarted)' : ''} → ${player}`);
     restartEdge = false;
     return true;
   }
@@ -210,7 +214,7 @@ export function createBridge(config = {}) {
     seats,
     // FFA buys turns with likes; normal play keeps coins. Flipped at runtime by
     // the `ffa` control command.
-    config: { currency: state.ffa ? 'likes' : 'coins' },
+    config: { currency: state.ffa ? 'likes' : 'coins', ...cfg.turn },
     onCommand: (_i, msg) => {
       // aim/power/fire resolve to the game's ack. Remember the aim only when
       // the game took it; a refused (or offline) aim is not the viewer's aim.
@@ -233,8 +237,17 @@ export function createBridge(config = {}) {
       }
       return result;
     },
+    // The watchdog names a game tank directly: never re-map it through a team.
+    onGameCommand: (_i, msg) => sendControl(msg),
     onEvent: (name, payload) => {
-      if (name !== 'turn_tick') log(`turn: ${name}${payload?.team ? ` team=${payload.team}` : ''}`);
+      if (name === 'stall_recovered') {
+        log(
+          `stall: tank ${payload.tank} recovered by ${payload.reason}` +
+            ` after ${payload.attempt} attempt(s) (turn ${payload.key})`
+        );
+      } else if (name !== 'turn_tick') {
+        log(`turn: ${name}${payload?.team ? ` team=${payload.team}` : ''}`);
+      }
       events.emit(name, payload);
       publishOverlay();
     },
@@ -619,7 +632,7 @@ export function createBridge(config = {}) {
       if (added) log(`roses: +${added}ms for ${ev.displayName ?? ev.userId}`);
     }
     if (Number(ev.coins ?? 0) === STEAL_COINS) {
-      if (!turn.steal(ev.userId)) log(`steal refused: ${ev.displayName ?? ev.userId}`);
+      if (!turn.steal(ev.userId, { paid: true })) log(`steal refused: ${ev.displayName ?? ev.userId}`);
     }
     if (Number(ev.giftId) === MONEY_GUN_GIFT_ID) {
       moneyGun(teamBefore, ev.displayName ?? ev.userId);
@@ -684,7 +697,7 @@ export function createBridge(config = {}) {
 
   async function start() {
     ticker = setInterval(() => {
-      turn.tick();
+      turn.tick(game.state);
       menu.tick();
       likes.flush();
       publishOverlay();
