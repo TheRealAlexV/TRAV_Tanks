@@ -24,6 +24,26 @@ export const MONEY_GUN_HEARTS = 1;
 /** Coins a Future Encounter costs; it buys one turn steal (PLAN 5.9). */
 export const STEAL_COINS = 1000;
 
+/**
+ * TikTok gift id for "Future Encounter" (1000 coins, one turn steal, PLAN 5.9).
+ * PLAN says to resolve this at build time; it must match the id TikTok sends in
+ * `gift_id`. Keying the steal on the gift id (not on `coins === 1000`) means a
+ * lucky 1000-coin gift can never be mistaken for a steal again.
+ */
+export const FUTURE_ENCOUNTER_GIFT_ID = 9978;
+
+/** A state frame older than this is stale: never bill or unseat on it. */
+export const STATE_STALE_MS = 5_000;
+
+/** How long an unacked fire may hold its turn before it is released unpaid. */
+export const FIRE_CONFIRM_MS = 6_000;
+
+/** Persisted dedupe window for gift event ids, surviving a bridge restart. */
+export const DEDUPE_TTL_MS = 10 * 60_000;
+
+/** How long a match may sit outside AIMING before the bridge says so. */
+export const PHASE_STUCK_MS = 15_000;
+
 /** Coins per turn for any gift after the seating gift. */
 export const COINS_PER_TURN = 3;
 

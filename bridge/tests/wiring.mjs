@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createBridge } from '../index.mjs';
 import { PREMIUM_KEYS } from '../menu.mjs';
+import { FUTURE_ENCOUNTER_GIFT_ID } from '../config.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const GAME_DIR = join(HERE, '..', '..', 'game');
@@ -340,7 +341,7 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
       const victimCoins = balance('alice').coins;
       assert.ok(victimCoins > 0, 'alice holds a credit to keep');
 
-      gift('bob', { id: 9876, coins: 1000 });
+      gift('bob', { id: FUTURE_ENCOUNTER_GIFT_ID, coins: 1000 });
       await waitFor(() => bridge.turn.stealing?.stealer === 'bob', { label: 'steal started' });
 
       assert.equal(bridge.turn.controller(), 'bob', 'chat now belongs to the stealer');
@@ -350,9 +351,9 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
       assert.equal(balance('alice').coins, victimCoins, 'the victim does not lose their turn credit');
 
       // Three is the per-match limit; the fourth gift is refused.
-      gift('bob', { id: 9877, coins: 1000 });
-      gift('bob', { id: 9878, coins: 1000 });
-      gift('bob', { id: 9879, coins: 1000 });
+      gift('bob', { id: FUTURE_ENCOUNTER_GIFT_ID, coins: 1000 });
+      gift('bob', { id: FUTURE_ENCOUNTER_GIFT_ID, coins: 1000 });
+      gift('bob', { id: FUTURE_ENCOUNTER_GIFT_ID, coins: 1000 });
       await waitFor(() => refused.some((r) => r.reason === 'limit'), { label: 'fourth steal refused' });
       assert.equal(bridge.turn.steals.get('bob'), 3);
     });

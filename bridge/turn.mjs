@@ -4,6 +4,7 @@
 // through onEvent(name, payload).
 
 import { parse } from './grammar.mjs';
+import { STATE_STALE_MS, FIRE_CONFIRM_MS } from './config.mjs';
 
 /** A normal turn, in milliseconds. */
 export const TURN_MS = 30_000;
@@ -62,6 +63,8 @@ export class TurnEngine {
       stallMarginMs: STALL_MARGIN_MS,
       stallRetries: STALL_RETRIES,
       stallRetryMs: STALL_RETRY_MS,
+      staleMs: STATE_STALE_MS,
+      fireConfirmMs: FIRE_CONFIRM_MS,
       ...config,
     };
 
@@ -76,10 +79,19 @@ export class TurnEngine {
     this._stalled = false; // guards the broke-team forfeit bounce
 
     this.state = null; // last game state frame the ticker saw
+    this.stateAt = null; // Date.now() when that frame arrived (from the client)
+    this.gate = { connected: true, stateAt: null }; // last tick's playability inputs
     this.gameKey = null; // `${round}:${turn}` of the last AIMING frame
     this.stallSince = null; // when the current AIMING turn was first seen
     this.stalled = null; // {key, since, tank, attempts, nextAt, escalated}
     this.recoveries = 0; // watchdog recoveries this match (soak report)
+    this.frozenSince = null; // start of a paused/offline window (clock frozen)
+    this._lastFrozen = null; // dedupe clock_frozen events
+    this.desyncKey = null; // last turn key reported as team-disagreeing
+    this.turnCurrency = this.cfg.currency; // currency this turn was bought in
+    this.pendingFire = null; // a sent shot awaiting ack or an AIMING edge
+    this.fireWaitSince = null; // when the ack timed out; bounds the hold
+    this.awaitingEdge = false; // fire acked, next turn waits for the game edge
 
     this.passes = 0; // consecutive timeouts
     this.steals = new Map(); // player id -> steals spent this match
@@ -102,21 +114,56 @@ export class TurnEngine {
   start(team = this.cfg.firstTeam) {
     this.passes = 0;
     this.stealing = null;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    this.frozenSince = null;
+    // Three steals is a per-MATCH allowance: a new match hands them back, a
+    // new round in the same match does not (see startRound).
+    this.steals.clear();
     return this._beginTurn(team);
   }
 
-  /** New round after an elimination. Credits are untouched. */
+  /** New round after an elimination. Credits and steals are untouched. */
   startRound() {
     this.passes = 0;
     this.stealing = null;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    this.frozenSince = null;
     return this._beginTurn(this.team ?? this.cfg.firstTeam);
+  }
+
+  /** Operator reset: stop the clock and drop the live turn and the steals. */
+  reset() {
+    this.running = false;
+    this.deadline = null;
+    this.turnStartedAt = null;
+    this.turnMs = 0;
+    this.player = null;
+    this.team = null;
+    this.stealing = null;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    this.awaitingEdge = false;
+    this.passes = 0;
+    this.steals.clear();
+    this.stalled = null;
+    this.frozenSince = null;
+    this._lastFrozen = null;
+    this.onEvent('match_reset', {});
   }
 
   /** Elimination or round end: stop the clock and wait. */
   roundEnded() {
     this.running = false;
     this.deadline = null;
+    this.turnStartedAt = null;
+    this.turnMs = 0;
     this.stealing = null;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    this.awaitingEdge = false;
+    this.frozenSince = null;
     this.stalled = null;
     this.onEvent('round_ended', { team: this.team, player: this.player });
   }
@@ -125,18 +172,104 @@ export class TurnEngine {
    * Drive the clock. Call from a timer; tests call it by hand.
    * `state` is the game's last state frame: the watchdog needs it to know which
    * tank the game is waiting on, and refuses to act while the game is paused.
+   * `opts.connected` / `opts.stateAt` come from the game client: a disconnected
+   * socket or a stale frame freezes billing and the watchdog instead of
+   * charging a player for a turn that could not be played.
    */
-  tick(state = null) {
+  tick(state = null, opts = {}) {
+    const now = this.now();
+    const connected = opts.connected !== false;
+    const stateAt = opts.stateAt ?? null;
+    this.gate = { connected, stateAt };
+
+    const frozen = this._frozenReason(state, now, connected, stateAt);
+    if (frozen) {
+      if (this.running) this._freeze(now);
+      if (frozen !== this._lastFrozen) {
+        this.onEvent('clock_frozen', { reason: frozen, team: this.team });
+        this._lastFrozen = frozen;
+      }
+      return false;
+    }
+    if (this._lastFrozen) {
+      this._thaw(now);
+      this._lastFrozen = null;
+    }
+
     this._observe(state);
     if (!this.running) return this._watchdog();
-    const remaining = this.deadline - this.now();
-    if (remaining > 0) {
-      this.onEvent('turn_tick', { remaining });
+
+    // A turn whose team the game is not aiming at cannot be played. Reset it
+    // instead of billing it or bouncing to the other team.
+    const aimTeam = this._aimingTeam();
+    if (this.state && this.state.phase !== 'AIMING') {
+      this.onEvent('turn_deferred', { team: this.team, reason: 'not_aiming', phase: this.state.phase });
+      this.roundEnded();
+      return false;
+    }
+    if (aimTeam != null && aimTeam !== this.team) {
+      this._noteDesync(aimTeam, now);
+      this.roundEnded();
+      return false;
+    }
+
+    if (this.pendingFire) {
+      const since = this.fireWaitSince ?? this.pendingFire.at ?? now;
+      if (now - since > this.cfg.fireConfirmMs) {
+        this._releaseUnconfirmedFire(now);
+        return true;
+      }
+    }
+
+    const remaining = this.deadline - now;
+    if (remaining > 0 || this.pendingFire) {
+      this.onEvent('turn_tick', { remaining: Math.max(0, remaining) });
       return false;
     }
     this.onEvent('turn_tick', { remaining: 0 });
     this._timeout();
     return true;
+  }
+
+  /** Why a tick must not move the clock, or null when it is playable. */
+  _frozenReason(state, now, connected, stateAt) {
+    if (!connected) return 'disconnected';
+    if (state && state.paused === true) return 'paused';
+    const takeover = state?.takeover;
+    if (takeover != null && this.team != null && Number(takeover) === TANK[this.team]) return 'takeover';
+    if (stateAt != null && now - stateAt > this.cfg.staleMs) return 'stale';
+    return null;
+  }
+
+  /** Remember when a paused/offline window began. The deadline is corrected on thaw. */
+  _freeze(now) {
+    if (this.frozenSince == null) this.frozenSince = now;
+  }
+
+  /** Give the frozen time back: a 30 s turn is 30 s of playable time. */
+  _thaw(now) {
+    if (this.frozenSince == null) return;
+    const delta = now - this.frozenSince;
+    this.frozenSince = null;
+    if (this.running && this.deadline != null) this.deadline += delta;
+    if (this.turnStartedAt != null) this.turnStartedAt += delta;
+    if (this.stallSince != null) this.stallSince += delta;
+    this.stalled = null;
+  }
+
+  /** The team the game says it is aiming at, or null. */
+  _aimingTeam() {
+    const s = this.state;
+    if (!s || s.phase !== 'AIMING' || s.turn == null) return null;
+    return Number(s.turn) === 0 ? 'A' : 'B';
+  }
+
+  /** Report a team/state disagreement once per turn key. */
+  _noteDesync(aimTeam, now) {
+    const key = `${this.state?.round}:${this.state?.turn}`;
+    if (key === this.desyncKey) return;
+    this.desyncKey = key;
+    this.onEvent('turn_desync', { key, team: this.team, aiming: aimTeam, at: now });
   }
 
   /** Roses from the acting player: +2s each, +10s for five. */
@@ -194,29 +327,35 @@ export class TurnEngine {
 
   /**
    * Spend one steal on the acting tank for the rest of this turn.
+   * @param {string} stealerId
+   * @param {{forcePower?: number, purchase?: boolean}} [opts] `purchase` means a
+   *   Future Encounter gift already paid the price, so no balance is required.
    * @returns {boolean} false when refused
    */
-  steal(stealerId, { forcePower, paid = false } = {}) {
+  steal(stealerId, { forcePower, purchase = false } = {}) {
     const id = String(stealerId);
     if (!this.running || !this.player) return this._refuseSteal(id, 'no_turn');
     if ((this.steals.get(id) ?? 0) >= this.cfg.maxSteals) return this._refuseSteal(id, 'limit');
 
     const team = this.ledger.get?.(id)?.team ?? null;
     if (!team) return this._refuseSteal(id, 'unseated');
+    // A steal hijacks the ACTING tank, so only the opposing team may take it.
+    // The old `team !== this.team` test allowed a teammate to steal their own
+    // side's turn, which robbed a paying player and handed out a free shot.
+    if (team === this.team) return this._refuseSteal(id, 'same_team');
     // A controller who cannot pay for a turn must never take one: that is the
     // dead state (an actor who cannot shoot) the watchdog exists to undo.
-    if (!paid && this.ledger.balance?.(id, this.cfg.currency) < 1) return this._refuseSteal(id, 'broke');
+    if (!purchase && this.ledger.balance?.(id, this.cfg.currency) < 1) {
+      return this._refuseSteal(id, 'broke');
+    }
 
-    const enemy = team !== this.team;
-    const lockedPower = enemy ? (forcePower ?? FORCED_POWER) : null;
+    const lockedPower = forcePower ?? FORCED_POWER;
 
     this.steals.set(id, (this.steals.get(id) ?? 0) + 1);
     this.stealing = { stealer: id, lockedPower };
 
-    if (enemy) {
-      const tank = TANK[this.team];
-      this.onCommand(tank, { t: 'power', i: tank, p: lockedPower });
-    }
+    const tank = TANK[this.team];
+    this.onCommand(tank, { t: 'power', i: tank, p: lockedPower });
     this.onEvent('steal_started', {
       stealer: id,
       player: this.player,
@@ -269,6 +408,12 @@ export class TurnEngine {
 
     this.player = String(next);
     this.running = true;
+    // A turn is bought in the currency it starts with: an `ffa` toggle mid-turn
+    // must not switch what the fire/timeout settles against.
+    this.turnCurrency = this.cfg.currency;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    this.awaitingEdge = false;
     this.turnMs = this.cfg.turnMs;
     this.turnStartedAt = this.now();
     this.deadline = this.turnStartedAt + this.turnMs;
@@ -312,14 +457,35 @@ export class TurnEngine {
     if (!state || typeof state !== 'object') return;
     this.state = state;
     if (state.paused === true) {
-      this.stallSince = this.now();
+      // tick() already refuses to call this while paused; keep the guard for
+      // direct callers and never re-arm the stall clock from a paused frame.
       this.stalled = null;
       return;
     }
     const key =
       state.phase === 'AIMING' && state.turn != null ? `${state.round}:${state.turn}` : null;
+
+    // A fired shot is settled by the game's own edge: either the phase leaves
+    // AIMING or the AIMING key moves on. That is a real acknowledgement even
+    // when the 500 ms ack was lost, so a slow game is never charged as a miss.
+    if (this.pendingFire) {
+      const firedAt = this.pendingFire.key;
+      if (state.phase !== 'AIMING' || (key != null && key !== firedAt)) {
+        const shot = this.pendingFire;
+        this.pendingFire = null;
+        this.fireWaitSince = null;
+        this.gameKey = key;
+        this.stalled = null;
+        this.stallSince = key === null ? null : this.now();
+        this.onEvent('fire_confirmed_by_state', { player: shot.player, key });
+        this._settleFire(true, shot, { advance: false });
+        return;
+      }
+    }
+
     if (key === this.gameKey) return;
     this.gameKey = key;
+    this.awaitingEdge = false;
     this.stalled = null;
     this.stallSince = key === null ? null : this.now();
   }
@@ -333,9 +499,26 @@ export class TurnEngine {
    * stall is left to the game's own watchdog.
    */
   _watchdog() {
+    // Never act on a stale or missing socket: the last frame would keep saying
+    // AIMING forever and the watchdog would forfeit and unseat on old data.
+    if (this.gate.connected === false) {
+      this.stalled = null;
+      return false;
+    }
+    const stateAt = this.gate.stateAt;
+    if (stateAt != null && this.now() - stateAt > this.cfg.staleMs) {
+      this.stalled = null;
+      return false;
+    }
     const state = this.state;
     if (!state || state.paused === true) return false;
     if (state.phase !== 'AIMING' || state.turn == null) {
+      this.stalled = null;
+      return false;
+    }
+    // Never unseat a tank for a turn the engine should not be holding: if the
+    // game is aiming at the other team, the round transition was missed.
+    if (this.team != null && this._aimingTeam() !== this.team) {
       this.stalled = null;
       return false;
     }
@@ -415,53 +598,141 @@ export class TurnEngine {
   }
 
   _fire() {
-    if (this.firing) return false; // already waiting on the last shot's ack
+    // A shot already sent and not yet confirmed owns the turn: never send a
+    // second one while the first may still run.
+    if (this.pendingFire) return false;
     const tank = TANK[this.team];
     const shot = {
       tank,
       player: this.player,
       team: this.team,
       wasStealing: !!this.stealing,
+      key: this.gameKey,
+      at: this.now(),
     };
 
     const res = this.onCommand(tank, { t: 'fire', i: tank, nonce: this._nonce() });
     if (res && typeof res.then === 'function') {
-      // The ack decides: charge and advance only when the game took the shot.
       this.firing = true;
+      this.pendingFire = shot;
       return res
-        .then((ok) => this._settleFire(ok !== false, shot))
-        .catch(() => this._settleFire(true, shot))
+        .then((ok) => this._fireAck(ok, shot))
+        .catch(() => this._fireAck(null, shot))
         .finally(() => { this.firing = false; });
     }
-    return this._settleFire(res !== false, shot);
+    // A synchronous verdict (tests, or a socket that refused before sending):
+    // false keeps the turn; true charges and advances on the legacy path.
+    return this._settleFire(res !== false, shot, { advance: true });
+  }
+
+  /**
+   * A real ack ends and charges the turn. An explicit refusal (false) keeps the
+   * turn for a retry. An UNKNOWN verdict (null, a lost/slow ack) is held: the
+   * state frame's AIMING edge, or the bounded wait in tick, decides, because a
+   * timeout is not proof the game refused the shot.
+   */
+  _fireAck(ok, shot) {
+    if (!this.pendingFire) return false;
+    if (ok === false) {
+      this.pendingFire = null;
+      this.fireWaitSince = null;
+      this.onEvent('fire_refused', { player: shot.player, team: shot.team });
+      return false;
+    }
+    if (ok !== true) {
+      this.fireWaitSince = this.now();
+      this.onEvent('fire_unacked', { player: shot.player, team: shot.team, key: shot.key });
+      return false;
+    }
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    return this._settleFire(true, shot, { advance: false });
   }
 
   /** Apply a fire result. A refused shot costs nothing and keeps the turn. */
-  _settleFire(ok, { player, team, wasStealing }) {
+  _settleFire(ok, shot, { advance = true } = {}) {
+    const { player, team, wasStealing } = shot;
     if (!ok) {
-      // The game was not AIMING or not this tank's turn. Do not charge, do not
-      // advance: leave the turn running so the viewer can fire again.
       this.onEvent('fire_refused', { player, team });
       return false;
     }
     // 5.9: the stolen player does not lose their turn, so a steal spends nobody.
-    if (player && !wasStealing) this.ledger.spend(player, this.cfg.currency);
+    if (player && !wasStealing) this._charge(player, this.turnCurrency, 'fire', shot.key);
 
     this.passes = 0;
     this.stealing = null;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
     this.running = false;
+    this.deadline = null;
     this.onEvent('turn_ended', { reason: 'fire', player, team });
-    this._beginTurn(other(team));
+    // The game's AIMING edge starts the next turn (index.mjs), not this ack:
+    // the ack fires on enqueue, seconds before the next tank is aimable.
+    if (advance) this._beginTurn(other(team));
+    else this.awaitingEdge = true;
     return true;
+  }
+
+  /** One charge, logged with its reason so a disputed charge is provable. */
+  _charge(player, currency, reason, key) {
+    const ok = this.ledger.spend(player, currency);
+    if (!ok) {
+      this.onEvent('spend_failed', { user: player, currency, reason, key });
+      return false;
+    }
+    this.onEvent('charge_recorded', { user: player, currency, amount: 1, reason, key });
+    return true;
+  }
+
+  /** A shot that never acked and never left AIMING: release it unpaid. */
+  _releaseUnconfirmedFire(now) {
+    const shot = this.pendingFire;
+    if (!shot) return;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
+    this.awaitingEdge = false;
+    this.running = false;
+    this.deadline = null;
+    this.turnStartedAt = null;
+    this.turnMs = 0;
+    this.onEvent('turn_ended', { reason: 'fire_unconfirmed', player: shot.player, team: shot.team });
+    this.onEvent('charge_skipped', { user: shot.player, key: shot.key, reason: 'unconfirmed', at: now });
   }
 
   _timeout() {
     const team = this.team;
     const player = this.player;
     const wasStealing = !!this.stealing;
+    const now = this.now();
+
+    // HARD RULE: a timeout never spends a credit whose preceding state was
+    // paused, stale, disconnected, under operator takeover, unowned, or for a
+    // team the game is not aiming at. Those turns were not playable.
+    const frozen = this._frozenReason(this.state, now, this.gate.connected, this.gate.stateAt);
+    if (frozen) {
+      this.onEvent('timeout_deferred', { team, reason: frozen });
+      if (this.deadline != null) this.deadline = now + this.cfg.turnMs;
+      return;
+    }
+    const aimTeam = this._aimingTeam();
+    if (this.state && (aimTeam === null || aimTeam !== this.team)) {
+      this.onEvent('timeout_deferred', {
+        team,
+        reason: aimTeam === null ? 'not_aiming' : 'other_team',
+      });
+      this.roundEnded();
+      return;
+    }
+    if (!player) {
+      this.onEvent('timeout_deferred', { team, reason: 'unowned' });
+      this.roundEnded();
+      return;
+    }
 
     this.running = false;
     this.stealing = null;
+    this.pendingFire = null;
+    this.fireWaitSince = null;
 
     if (wasStealing) {
       // 5.9: the victim was hijacked, so they lose neither credit nor a pass.
@@ -471,7 +742,7 @@ export class TurnEngine {
     }
 
     // A missed turn is not free.
-    if (player) this.ledger.spend(player, this.cfg.currency);
+    this._charge(player, this.turnCurrency, 'timeout', this.gameKey);
     this.passes += 1;
 
     if (this.passes >= this.cfg.passLimit) {
