@@ -115,6 +115,9 @@ OPERATOR_COMMANDS = frozenset({
 })
 LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 REFUSE_LOG_INTERVAL = 5.0     # seconds between log lines for the same refusal
+# At most one refusal detail line per (client, command, reason) per second; the
+# rest are counted and summarised in one rollup when the window closes.
+REFUSAL_LOG_INTERVAL = 1.0
 # A benched tank that produced no accepted control for this long is abandoned,
 # not slow. Longer than the bridge's own turn (30s, 60s with Roses) so this only
 # catches a dead bridge, never a human still aiming.
@@ -220,6 +223,7 @@ class Server:
         # reset clears it, so silence never blanks a live overlay.
         self.overlay: dict = {}
         self._refused_at: dict[str, float] = {}
+        self._refusal_log: dict[tuple, dict] = {}
         self.rng = random.Random()
         self.clock = time.monotonic()     # the clock the loop (or a test) drives
         # Bots: one driver per tank index, and whether it currently holds the seat.
@@ -568,6 +572,7 @@ class Server:
 
     def _observe(self, now: float) -> None:
         """Journal what the operator needs at 2am: phase moves, long idles, stalls."""
+        self._flush_refusals(now)
         try:
             state = self.arena.state()
         except Exception:
@@ -1311,14 +1316,51 @@ class Server:
         return {"ok": False, "cmd": command.get("t"), "i": index,
                 "reason": reason, "phase": phase, "turn": turn}
 
-    def _refuse_control(self, command: dict, index, reason: str) -> bool:
-        """One line per refusal: cmd, index, reason and the live phase."""
+    def _flush_refusal(self, entry: dict) -> None:
+        """Summarise a closed window; never called with nothing suppressed."""
+        if not entry["suppressed"]:
+            return
+        self.log(f"control: refused {entry['cmd']} i={entry['i']} "
+                 f"reason={entry['reason']} suppressed={entry['suppressed']}")
+        entry["suppressed"] = 0
+
+    def _flush_refusals(self, now: float) -> None:
+        """Close every refusal window that aged out, then forget it.
+
+        Deleting the entry bounds the map by the keys that misbehaved in the
+        last second, not by every client that ever did. The next refusal for
+        that key is a first occurrence again and logs immediately.
+        """
+        for key, entry in list(self._refusal_log.items()):
+            if now - entry["at"] < REFUSAL_LOG_INTERVAL:
+                continue
+            self._flush_refusal(entry)
+            del self._refusal_log[key]
+
+    def _refuse_control(self, client: Client | None, command: dict, index,
+                        reason: str) -> bool:
+        """Bounded refusal log: first occurrence now, the rest counted.
+
+        Keyed by (client, command, reason) so one flooding socket cannot bury a
+        distinct failure from another client, and one rollup per closed window
+        keeps the journal O(keys/s), never O(refusals).
+        """
         try:
             phase = self.arena.state().get("phase")
         except Exception:
             phase = None
-        self.log(f"control refused: {command.get('t')} i={index} "
-                 f"reason={reason} phase={phase}")
+        cmd = command.get("t")
+        now = self.clock
+        key = (id(client) if client is not None else None, cmd, reason)
+        entry = self._refusal_log.get(key)
+        if entry is not None and now - entry["at"] < REFUSAL_LOG_INTERVAL:
+            entry["suppressed"] += 1
+            return False
+        if entry is not None:
+            self._flush_refusal(entry)      # close the old window first
+        self._refusal_log[key] = {"at": now, "suppressed": 0,
+                                  "cmd": cmd, "i": index, "reason": reason}
+        self.log(f"control refused: {cmd} i={index} reason={reason} phase={phase}")
         return False
 
     def _control(self, command: dict, client: Client | None = None) -> bool:
@@ -1326,29 +1368,29 @@ class Server:
         try:
             index = int(command.get("i"))
         except (TypeError, ValueError):
-            return self._refuse_control(command, command.get("i"), "bad-index")
+            return self._refuse_control(client, command, command.get("i"), "bad-index")
         # A paused match is not stepping: taking a shot now would queue it out
         # of sight, so refuse it and say "paused".
         if self.paused:
-            return self._refuse_control(command, index, "paused")
+            return self._refuse_control(client, command, index, "paused")
         # A viewer may only steer while no operator has taken the tank over.
         if client is not None and not client.operator and self.takeover is not None:
-            return self._refuse_control(command, index, "takeover")
+            return self._refuse_control(client, command, index, "takeover")
         if client is not None and client.operator and self.takeover is not None \
                 and index != self.takeover:
-            return self._refuse_control(command, index, "takeover-other")
+            return self._refuse_control(client, command, index, "takeover-other")
         battle = self.arena.battle
         if battle is None or getattr(battle, "world", None) is None:
-            return self._refuse_control(command, index, "no-battle")
+            return self._refuse_control(client, command, index, "no-battle")
         current = getattr(battle, "current", None)
         phase = getattr(battle, "phase", None)
         if current is None or current.index != index or phase is None or phase.name != "AIMING":
-            return self._refuse_control(command, index, "not-aiming")
+            return self._refuse_control(client, command, index, "not-aiming")
         try:
             if battle._control(current) != "remote":
-                return self._refuse_control(command, index, "not-remote")
+                return self._refuse_control(client, command, index, "not-remote")
         except Exception as exc:
-            return self._refuse_control(command, index, f"error: {exc}")
+            return self._refuse_control(client, command, index, f"error: {exc}")
 
         slot = self.arena._pending.setdefault(index, {"angle": current.angle, "power": current.power})
         angle = _clamp(command.get("a"), slot["angle"], 2.0, 178.0)

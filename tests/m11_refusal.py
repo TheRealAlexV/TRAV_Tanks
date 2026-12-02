@@ -168,18 +168,23 @@ def main() -> int:
           paused[0]["ok"] is False and paused[0]["reason"] == "paused", f"{paused}")
     server.paused = False
 
-    # -- 5. every refusal is logged, with its tank ----------------------------
+    # -- 5. refusals are logged per client, the rest rolled up ----------------
     logs.clear()
     server.paused = True                 # both tanks refuse, so both can flood
     drive(server, *[{"t": "fire", "i": 0, "nonce": 10 + n} for n in range(5)])
     drive(server, *[{"t": "fire", "i": 1, "nonce": 20 + n} for n in range(5)])
+    server.advance(1.1)                  # close both one-second windows
     server.paused = False
     lines = [line for line in logs if line.startswith("control refused:")]
-    check("every refusal logs, five per tank",
-          len(lines) == 10, f"{lines}")
+    rollups = [line for line in logs if line.startswith("control: refused")]
+    check("the first refusal from each client logs at once",
+          len(lines) == 2, f"{lines}")
     check("the tank is named in the log line",
           any(" i=0 " in line for line in lines) and any(" i=1 " in line for line in lines),
           f"{lines}")
+    check("each suppressed burst gets one rollup",
+          len(rollups) == 2 and all("suppressed=4" in line for line in rollups),
+          f"{rollups}")
 
     print(f"\n{len(CHECKS)} checks passed")
     return 0

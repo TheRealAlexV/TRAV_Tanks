@@ -183,6 +183,30 @@ def test_single_mode_recovers():
     finally:
         server.arena.close()
 
+# -- 2c. refusal log is bounded, not silenced ------------------------------
+def test_refusal_throttle():
+    print("\n2c. a refusal flood logs once, rolls up the rest, never hides a peer")
+    server, _arena, logs = build()
+    try:
+        server.paused = True
+        flooder = Client(Wire(), ("127.0.0.1", 1))
+        peer = Client(Wire(), ("127.0.0.1", 2))
+        for _ in range(50):
+            server._control({"t": "aim", "i": 0, "a": 45, "p": 50}, flooder)
+        details = [line for line in logs if line.startswith("control refused:")]
+        check("one client floods and gets exactly one detail line",
+              len(details) == 1, repr(details))
+        server._control({"t": "fire", "i": 1, "p": 50}, peer)
+        details = [line for line in logs if line.startswith("control refused:")]
+        check("a distinct client is not throttled by the flood",
+              len(details) == 2, repr(details))
+        server.advance(1.1)                 # close the window
+        rollups = [line for line in logs if line.startswith("control: refused")]
+        check("the suppressed count is rolled up once",
+              len(rollups) == 1 and "suppressed=49" in rollups[0], repr(rollups))
+    finally:
+        server.arena.close()
+
 # -- 3. full frame before any delta ---------------------------------------
 def test_full_frame_first():
     print("\n3. a client connecting mid-scene-swap gets FULL before DELTA")
@@ -255,7 +279,7 @@ def test_paused_result_restarts():
 def main() -> int:
     print("M16 liveness")
     for test in (test_bridge_death_recovers, test_quiet_cases, test_single_mode_recovers,
-                 test_full_frame_first, test_takeover_cleared,
+                 test_refusal_throttle, test_full_frame_first, test_takeover_cleared,
                  test_paused_result_restarts):
         test()
     print(f"\nOK: {len(CHECKS)} checks")
