@@ -555,6 +555,10 @@ class Server:
         # forge the pause flag or claim a bot seat it does not hold.
         state["paused"] = bool(self.paused)
         state["bots"] = list(self._bot_attached)
+        # The bridge must not bill a turn an operator is driving by hand. Only
+        # present while a takeover is active, so the base frame shape is stable.
+        if self.takeover is not None:
+            state["takeover"] = self.takeover
         return state
 
     def advance(self, seconds: float) -> float:

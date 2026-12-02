@@ -58,7 +58,10 @@ export class Seats {
   kick(userId) {
     const row = this.store.getBalance(userId);
     if (!row) throw new Error(`unknown viewer: ${userId}`);
-    this.store.putSeat(userId, { seated_at: null, team: null });
+    // Keep `seated_at` deliberately: a null timestamp is the "never gifted"
+    // marker that earns the SEAT_TURNS grant. Nulling it here let a kicked
+    // viewer re-seat with one coin and collect the seat bonus again.
+    this.store.putSeat(userId, { seated_at: row.seated_at ?? Date.now(), team: null });
     return this.membership();
   }
 

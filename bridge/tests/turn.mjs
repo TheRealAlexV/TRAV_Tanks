@@ -338,7 +338,7 @@ test('7. steal: enemy power pinned at 100, victim credits intact, 4th steal refu
   assert.equal(refused.length, 1);
   assert.equal(refused[0].reason, 'limit');
 
-  // Stealing a teammate's turn leaves power free.
+  // A teammate may NOT steal their own side's turn: it robs a paying player.
   const s = harness({
     balances: { p1: 2, mate: 2 },
     rows: [
@@ -347,13 +347,12 @@ test('7. steal: enemy power pinned at 100, victim credits intact, 4th steal refu
     ],
   });
   s.eng.start();
-  assert.equal(s.eng.steal('mate'), true);
-  assert.equal(s.seats.membership().teams.A.includes('mate'), true);
+  assert.equal(s.eng.steal('mate'), false);
+  assert.equal(s.named('steal_refused').at(-1).reason, 'same_team');
   assert.equal(s.commands.filter((c) => c.t === 'power').length, 0);
-  assert.equal(s.eng.feed('mate', 'p:35'), true);
-  assert.deepEqual([s.commands.at(-1).t, s.commands.at(-1).p], ['power', 35]);
+  assert.equal(s.eng.feed('mate', 'p:35'), false);
   assert.equal(s.eng.steal('nobody'), false);
-  console.log('   enemy pin 100, own-team power free, victim credit intact, 4th steal refused');
+  console.log('   enemy pin 100, same-team steal refused, victim credit intact, 4th steal refused');
 });
 
 // --- 8. non-controlling chat ------------------------------------------------
@@ -462,7 +461,7 @@ test('10. a refused fire charges nothing and keeps the turn', async () => {
   console.log('   refused fire: no charge, turn kept, fire_refused emitted');
 });
 
-test('11. an accepted fire charges once and advances', async () => {
+test('11. an accepted fire charges once and waits for the AIMING edge to advance', async () => {
   const h = ackHarness({
     balances: { p1: 3, b1: 1 },
     rows: [
@@ -479,10 +478,17 @@ test('11. an accepted fire charges once and advances', async () => {
 
   assert.equal(await done, true);
   assert.equal(h.ledger.balance('p1'), 2, 'charged exactly once');
+  // The ack fires on enqueue: the next clock starts on the game's own AIMING
+  // edge, not here. The engine therefore holds team A until that edge arrives.
+  assert.equal(h.eng.running, false);
+  assert.equal(h.eng.team, 'A');
+  assert.equal(h.named('turn_ended').length, 1);
+
+  // The bridge's AIMING edge is the only thing that starts the next turn.
+  h.eng.start('B');
   assert.equal(h.eng.team, 'B');
   assert.equal(h.eng.player, 'b1');
-  assert.equal(h.named('turn_ended').length, 1);
-  console.log('   accepted fire: one charge, turn advanced to team B');
+  console.log('   accepted fire: one charge, next turn waits for the AIMING edge');
 });
 
 test('12. FFA: a like is the credit; 30s clock, same-team pass and three-timeout forfeit are identical', () => {

@@ -8,7 +8,10 @@ import {
   HEART_ME_TURNS,
   COINS_PER_TURN,
   SEAT_TURNS,
+  STEAL_COINS,
+  FUTURE_ENCOUNTER_GIFT_ID,
   DEDUPE_LRU_SIZE,
+  DEDUPE_TTL_MS,
   CURRENCIES,
 } from './config.mjs';
 import { Seats } from './seats.mjs';
@@ -16,12 +19,14 @@ import { Seats } from './seats.mjs';
 const ZERO = Object.freeze({ coins: 0, likes: 0, seated_at: null, team: null });
 
 export class Ledger {
-  constructor(store, { cap = CAP, seats = new Seats(store), ffa = false } = {}) {
+  constructor(store, { cap = CAP, seats = new Seats(store), ffa = false, log = () => {} } = {}) {
     this.store = store;
     this.cap = cap;
     this.seats = seats;
     this.ffa = ffa === true;
+    this.log = log;
     this.seen = new Map(); // bounded LRU of gift event ids
+    this.noId = 0; // gifts credited without a dedupe id (reported, never silent)
   }
 
   /** Viewer record, synthesised when never seen. */
@@ -42,27 +47,51 @@ export class Ledger {
    * @returns {{status: 'credited'|'duplicate', ...}}
    */
   applyGift(event) {
-    if (!this._markSeen(event?.id)) return { status: 'duplicate', user_id: String(event?.user_id) };
+    const mark = this._markSeen(event?.id);
+    if (!mark.fresh) return { status: 'duplicate', user_id: String(event?.user_id) };
 
     const userId = String(event.user_id);
     const before = this.get(userId);
+    const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
+    const dedupe = mark.noId ? 'no_id' : 'ok';
+
+    // A Future Encounter is a purchase, not a coin deposit: its 1000 coins are
+    // spent on the steal and are deliberately NOT converted into turn credits.
+    // That is the chosen half of the fix: keying the steal on `coins === 1000`
+    // let the same coins both buy a steal and bank 10 credits.
+    if (Number(event.gift_id) === FUTURE_ENCOUNTER_GIFT_ID) {
+      if (giftCoins < STEAL_COINS) {
+        this.log(`future_encounter_refused user=${userId} coins=${giftCoins} price=${STEAL_COINS}`);
+        return {
+          status: 'credited', user_id: userId, team: before.team ?? null, seated: false,
+          added: 0, coins: before.coins, turnsLost: 0, dedupe, purchase: null,
+        };
+      }
+      this.log(`future_encounter_purchase user=${userId} price=${STEAL_COINS} coins_unbanked=${STEAL_COINS}`);
+      return {
+        status: 'credited', user_id: userId, team: before.team ?? null, seated: false,
+        added: 0, coins: before.coins, turnsLost: 0, dedupe, purchase: 'steal',
+      };
+    }
+
     let seated = false;
     let delta;
 
-    const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
     const heart = Number(event.gift_id) === HEART_ME_GIFT_ID;
     if (before.seated_at == null) {
-      // Seating costs the first coin and grants one turn; every 3 coins after
-      // that buys another turn. Heart Me stays +2 on top of that.
-      delta = heart
-        ? SEAT_TURNS + HEART_ME_TURNS
-        : Math.max(0, giftCoins) >= 1
-          ? SEAT_TURNS + Math.floor(Math.max(0, giftCoins - 1) / COINS_PER_TURN)
-          : 0;
+      // Seating costs the first coin and grants one turn; Heart Me adds its two
+      // turns ON TOP of the seat grant instead of replacing it.
+      delta = SEAT_TURNS + (heart ? HEART_ME_TURNS : 0);
+      if (!heart && Math.max(0, giftCoins) >= 1) {
+        delta += Math.floor(Math.max(0, giftCoins - 1) / COINS_PER_TURN);
+      }
       // A seat nobody can pay a turn from is an actor who cannot shoot: exactly
       // the state that froze the arena. No credit, no seat.
       if (delta < 1) {
-        return { status: 'credited', user_id: userId, team: null, seated: false, added: 0, coins: before.coins };
+        return {
+          status: 'credited', user_id: userId, team: null, seated: false,
+          added: 0, coins: before.coins, turnsLost: 0, dedupe,
+        };
       }
       this.seats.join(userId);
       seated = true;
@@ -72,8 +101,35 @@ export class Ledger {
       delta = Math.floor(giftCoins / COINS_PER_TURN);
     }
 
+    // A kicked viewer keeps `seated_at` (see Seats.kick), so their next gift
+    // gets the normal conversion and never the first-gift seat grant again.
+    // If those coins buy at least one turn they are seated again; a 1-coin gift
+    // does not re-seat them and grants nothing.
+    if (!before.team) {
+      if (delta < 1) {
+        return {
+          status: 'credited', user_id: userId, team: null, seated: false,
+          added: 0, coins: before.coins, turnsLost: 0, dedupe,
+        };
+      }
+      if (!seated) {
+        this.seats.join(userId);
+        seated = true;
+      }
+    }
+
     const row = this.get(userId);
-    const coins = clampCap(row.coins + delta, this.cap);
+    const wanted = row.coins + delta;
+    const coins = clampCap(wanted, this.cap);
+    const turnsLost = Math.max(0, wanted - coins);
+    if (turnsLost > 0) {
+      // Cap loudly: silently dropping turns is how a viewer's 300-coin gift
+      // became 0 turns with no trace in the log.
+      this.log(
+        `gift_capped user=${userId} coins=${giftCoins} turns_lost=${turnsLost}` +
+          ` extra_coins_lost=${turnsLost * COINS_PER_TURN}`
+      );
+    }
     this.store.putBalance(userId, { ...row, coins });
 
     return {
@@ -82,7 +138,9 @@ export class Ledger {
       team: row.team,
       seated,
       added: coins - row.coins,
+      turnsLost,
       coins,
+      dedupe,
     };
   }
 
@@ -106,7 +164,8 @@ export class Ledger {
         likes: Number(before.likes ?? 0),
       };
     }
-    if (before.seated_at == null) {
+    let seated = false;
+    if (before.seated_at == null || !before.team) {
       // One like is one turn in FFA, so a viewer whose likes still cannot buy a
       // turn gets no seat: a broke seat can hold a turn nobody can shoot.
       const pending = clampCap(Number(before.likes ?? 0) + Math.max(0, Math.trunc(Number(likeCount) || 0)), this.cap);
@@ -114,6 +173,7 @@ export class Ledger {
         return { status: 'credited', user_id: id, team: before.team, seated: false, added: 0, likes: Number(before.likes ?? 0) };
       }
       this.seats.join(id);
+      seated = true;
     }
 
     const row = this.get(id);
@@ -124,7 +184,7 @@ export class Ledger {
       status: 'credited',
       user_id: id,
       team: row.team,
-      seated: before.seated_at == null,
+      seated,
       added: likes - row.likes,
       likes,
     };
@@ -137,23 +197,72 @@ export class Ledger {
   spend(userId, currency = 'coins') {
     if (!(currency in CURRENCIES)) throw new Error(`unknown currency: ${currency}`);
     const row = this.store.getBalance(userId);
-    if (!row) return false;
+    if (!row) {
+      this.log(`spend_failed user=${userId} currency=${currency} reason=unknown_user`);
+      return false;
+    }
     const current = Number(row[currency] ?? 0);
-    if (current <= 0) return false;
+    if (current <= 0) {
+      this.log(`spend_failed user=${userId} currency=${currency} reason=no_balance`);
+      return false;
+    }
     this.store.putBalance(userId, { ...row, [currency]: current - 1 });
     return true;
   }
 
-  /** True while the id is new; false for a duplicate. Evicts oldest past the cap. */
+  /**
+   * True while the id is new; false for a duplicate. Dedupe survives a bridge
+   * restart through a short-TTL key in `meta`, so a re-delivered gift after the
+   * automatic restart is not credited twice. A missing id cannot be deduped:
+   * it is credited but reported (`noId`), never silently ignored.
+   */
   _markSeen(id) {
-    if (id === undefined || id === null || id === '') return true;
+    if (id === undefined || id === null || id === '') {
+      this.noId += 1;
+      return { fresh: true, noId: true };
+    }
     const key = String(id);
-    if (this.seen.has(key)) return false;
+    if (this.seen.has(key)) return { fresh: false, noId: false };
+
+    const now = Date.now();
+    const recent = this._recentGifts();
+    const at = recent.get(key);
+    if (at != null && now - Number(at) < DEDUPE_TTL_MS) {
+      this.seen.set(key, true);
+      return { fresh: false, noId: false };
+    }
+
     this.seen.set(key, true);
     while (this.seen.size > DEDUPE_LRU_SIZE) {
       this.seen.delete(this.seen.keys().next().value);
     }
-    return true;
+    recent.set(key, now);
+    this._saveRecentGifts(recent, now);
+    return { fresh: true, noId: false };
+  }
+
+  _recentGifts() {
+    try {
+      const raw = this.store.getMeta?.('gift:recent');
+      return new Map(Object.entries(JSON.parse(raw ?? '{}')));
+    } catch {
+      return new Map();
+    }
+  }
+
+  _saveRecentGifts(map, now) {
+    const out = {};
+    for (const [key, at] of map) {
+      if (now - Number(at) < DEDUPE_TTL_MS) out[key] = Number(at);
+    }
+    const keys = Object.keys(out);
+    if (keys.length > DEDUPE_LRU_SIZE) {
+      keys
+        .sort((a, b) => out[a] - out[b])
+        .slice(0, keys.length - DEDUPE_LRU_SIZE)
+        .forEach((key) => delete out[key]);
+    }
+    this.store.setMeta?.('gift:recent', JSON.stringify(out));
   }
 }
 

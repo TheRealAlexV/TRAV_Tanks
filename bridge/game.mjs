@@ -59,6 +59,7 @@ export class GameClient {
     this.fg = new Uint32Array(0);
     this.bg = new Uint32Array(0);
     this.state = null;
+    this.stateAt = null; // Date.now() of the last state frame (stale-frame guard)
     this.frames = 0;
 
     this._readyResolve = null;
@@ -216,6 +217,7 @@ export class GameClient {
     const text = new TextDecoder().decode(bytes);
     const state = JSON.parse(text);
     this.state = state;
+    this.stateAt = Date.now();
     this.frames += 1;
     this.onState(state);
   }
@@ -264,7 +266,14 @@ export class GameClient {
     }
   }
 
-  /** Send a control command and resolve with the game's ok flag. */
+  /**
+   * Send a control command and resolve with the game's ok flag.
+   *
+   * A timeout is NOT success. The game acks a fire on enqueue, so a late ack
+   * still means the shot may run; the turn engine holds the turn and settles it
+   * from the state frame's AIMING edge. Reporting `true` here charged viewers
+   * for shots the game never took.
+   */
   _commandAck(msg) {
     return new Promise((resolve) => {
       const entry = { cmd: msg.t, i: msg.i, resolve, timer: null };
@@ -272,9 +281,11 @@ export class GameClient {
         const at = this.acks.indexOf(entry);
         if (at >= 0) this.acks.splice(at, 1);
         this.log(
-          `game: no ack for ${msg.t} i=${msg.i} in ${ACK_MS}ms; assuming the game accepted it`
+          `game: no ack for ${msg.t} i=${msg.i} in ${ACK_MS}ms; no verdict, not a success`
         );
-        resolve(true);
+        // `null` = unknown (slow/lost), distinct from an explicit `false`
+        // refusal. A fire is held on unknown; a refusal is not.
+        resolve(null);
       }, ACK_MS);
       entry.timer.unref?.();
       this.acks.push(entry);

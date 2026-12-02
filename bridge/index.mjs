@@ -12,6 +12,7 @@
 // unset = the game keeps its open legacy behaviour).
 
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
 import { open } from './store.mjs';
@@ -22,7 +23,15 @@ import { TikBoxClient } from './tikbox.mjs';
 import { GameClient } from './game.mjs';
 import { ShellMenu, MENU_MS } from './menu.mjs';
 import { LikeBank } from './likes.mjs';
-import { DEFAULT_DB_PATH, ROSE_GIFT_ID, STEAL_COINS, MONEY_GUN_GIFT_ID, MONEY_GUN_HEARTS, FFA } from './config.mjs';
+import {
+  DEFAULT_DB_PATH,
+  ROSE_GIFT_ID,
+  FUTURE_ENCOUNTER_GIFT_ID,
+  MONEY_GUN_GIFT_ID,
+  MONEY_GUN_HEARTS,
+  FFA,
+  PHASE_STUCK_MS,
+} from './config.mjs';
 
 /** Likes that fire one Special Round (PLAN 5.8). */
 export const SPECIAL_ROUND_LIKES = 1000;
@@ -64,6 +73,7 @@ export function createBridge(config = {}) {
     // turn. Off by default; toggled at runtime by the `ffa` control command.
     ffa: config.ffa ?? FFA,
     turn: config.turn ?? {},
+    phaseStuckMs: config.phaseStuckMs ?? PHASE_STUCK_MS,
     log: config.log ?? ((line) => console.log(`[bridge] ${line}`)),
     WebSocketImpl: config.WebSocketImpl,
   };
@@ -73,7 +83,7 @@ export function createBridge(config = {}) {
 
   const store = open(cfg.dbPath);
   const seats = new Seats(store);
-  const ledger = new Ledger(store, { seats, ffa: cfg.ffa });
+  const ledger = new Ledger(store, { seats, ffa: cfg.ffa, log });
 
   // Runtime economy mode. `ffa` is owned here, not by the game: the game keeps
   // running single/two; FFA only changes which currency buys seats and turns.
@@ -112,8 +122,11 @@ export function createBridge(config = {}) {
   }
 
   /** Start a turn for a team the game is actually waiting on, if it can pay. */
-  function maybeStart(team, round) {
+  function maybeStart(team, round, edge = false) {
     if (turn.running) return false;
+    // A gift/like may not start a fresh turn on this tank while the previous
+    // shot is still waiting for the game's AIMING edge. The edge itself may.
+    if (!edge && turn.awaitingEdge) return false;
     if (!seats.roster().some((r) => r.team === team)) return false;   // bots own it
     const player = turn.start(team);
     // A team that cannot pay starts nothing: its forfeit shot (if the game takes
@@ -245,6 +258,26 @@ export function createBridge(config = {}) {
           `stall: tank ${payload.tank} recovered by ${payload.reason}` +
             ` after ${payload.attempt} attempt(s) (turn ${payload.key})`
         );
+      } else if (name === 'charge_recorded') {
+        log(
+          `charge user=${payload.user} turn=${payload.key ?? ''} amount=${payload.amount}` +
+            ` currency=${payload.currency} reason=${payload.reason}`
+        );
+      } else if (name === 'spend_failed') {
+        log(
+          `spend_failed user=${payload.user} currency=${payload.currency}` +
+            ` reason=${payload.reason} turn=${payload.key ?? ''}`
+        );
+      } else if (name === 'charge_skipped') {
+        log(`charge_skipped user=${payload.user} turn=${payload.key ?? ''} reason=${payload.reason}`);
+      } else if (name === 'turn_desync') {
+        log(`turn_desync turn=${payload.key} engine=${payload.team} game=${payload.aiming}`);
+      } else if (name === 'clock_frozen') {
+        log(`clock_frozen reason=${payload.reason} team=${payload.team ?? ''}`);
+      } else if (name === 'fire_unacked') {
+        log(`fire_unacked user=${payload.player} team=${payload.team} turn=${payload.key ?? ''}`);
+      } else if (name === 'fire_confirmed_by_state') {
+        log(`fire_confirmed_by_state user=${payload.player} turn=${payload.key ?? ''}`);
       } else if (name !== 'turn_tick') {
         log(`turn: ${name}${payload?.team ? ` team=${payload.team}` : ''}`);
       }
@@ -344,8 +377,16 @@ export function createBridge(config = {}) {
       }
       const wipeCoins = scope === 'ledger' || scope === 'all';
       const wipeLikes = scope === 'likes' || scope === 'all';
+      const before = store.allBalances();
+      const users = before.filter(
+        (r) => Number(r.coins ?? 0) || Number(r.likes ?? 0) || r.team
+      ).length;
+      const fp = createHash('sha256')
+        .update(JSON.stringify(before.map((r) => [r.user_id, r.coins, r.likes, r.team, r.seated_at])))
+        .digest('hex')
+        .slice(0, 16);
       let rows = 0;
-      for (const row of store.allBalances()) {
+      for (const row of before) {
         rows += 1;
         store.putBalance(row.user_id, {
           coins: wipeCoins ? 0 : Number(row.coins ?? 0),
@@ -355,7 +396,11 @@ export function createBridge(config = {}) {
         });
       }
       if (wipeLikes) store.setMeta('likes:total', '0');
-      return { ok: true, detail: { scope, rows } };
+      // A wipe must not leave a live turn (and its steals) bought with money
+      // that no longer exists. State its size before and after, not just rows.
+      turn.reset();
+      log(`reset scope=${scope} rows=${rows} users=${users} fp=${fp}`);
+      return { ok: true, detail: { scope, rows, users, fp } };
     }
 
     if (cmd === 'ffa') {
@@ -384,7 +429,12 @@ export function createBridge(config = {}) {
     token: cfg.bridgeToken,
     log,
     WebSocketImpl: cfg.WebSocketImpl,
-    onStatus: (s) => events.emit('game_status', s),
+    onStatus: (s) => {
+      if (s.state === 'open') log(`game_connected url=${s.url}`);
+      else if (s.state === 'closed') log(`game_disconnected code=${s.code ?? ''}`);
+      else log(`game_status ${s.state}${s.attempt != null ? ` attempt=${s.attempt}` : ''}`);
+      events.emit('game_status', s);
+    },
     onText: (msg) => {
       if (msg.t === 'control') answerControl(msg);
       else if (msg.ok === false) log(`game refused ${msg.cmd ?? 'command'}: ${msg.reason ?? 'no reason'}`);
@@ -403,8 +453,16 @@ export function createBridge(config = {}) {
       if (lastRound === null) {
         lastRound = state.round;
       } else if (restarted) {
+        if (roundChanged) {
+          // Observe the round edge: stop the old clock and wait for the new
+          // round's own AIMING frame. Without this the engine kept a turn for
+          // the team that just lost, then the watchdog unseated an innocent.
+          turn.roundEnded();
+          lastAimKey = null;
+        } else {
+          restartEdge = true;
+        }
         lastRound = state.round;
-        if (!roundChanged) restartEdge = true;
       }
 
       // Start the clock only on the game's own AIMING edge. The frame that
@@ -415,7 +473,7 @@ export function createBridge(config = {}) {
         const key = `${state.round}:${state.turn}`;
         if (key !== lastAimKey) {
           lastAimKey = key;
-          maybeStart(teamLetter(state.turn), state.round);
+          maybeStart(teamLetter(state.turn), state.round, true);
         }
       } else {
         lastAimKey = null;   // re-arm when the phase leaves AIMING
@@ -433,7 +491,12 @@ export function createBridge(config = {}) {
     streamId: cfg.streamId,
     log,
     WebSocketImpl: cfg.WebSocketImpl,
-    onStatus: (s) => events.emit('tikbox_status', s),
+    onStatus: (s) => {
+      if (s.state === 'open') log(`tikbox_connected url=${s.url}`);
+      else if (s.state === 'closed') log(`tikbox_disconnected code=${s.code ?? ''}`);
+      else log(`tikbox_status ${s.state}${s.attempt != null ? ` attempt=${s.attempt}` : ''}`);
+      events.emit('tikbox_status', s);
+    },
     onEvent: (ev) => onEvent(ev),
   });
 
@@ -554,6 +617,7 @@ export function createBridge(config = {}) {
    */
   function ensureTurn(preferred) {
     if (turn.running) return;
+    if (turn.awaitingEdge) return;
     const current = aimingTurn() !== null ? teamLetter(game.state.turn) : null;
     if (current === null || (preferred != null && preferred !== current)) return;
     maybeStart(current, game.state.round);
@@ -617,9 +681,13 @@ export function createBridge(config = {}) {
     });
     if (res.status === 'duplicate') return;
 
+    if (res.dedupe === 'no_id') {
+      log(`gift_no_id user=${ev.userId} gift=${ev.giftId} (cannot dedupe without an event id)`);
+    }
+    const capped = res.turnsLost ? ` (capped: -${res.turnsLost} turn(s))` : '';
     log(
       `gift ${ev.giftName ?? ev.giftId} x${ev.repeat} from ${ev.displayName ?? ev.userId}` +
-        ` -> ${res.added} turn(s), ${res.coins} banked, team ${res.team}${res.seated ? ' (new)' : ''}`
+        ` -> ${res.added} turn(s), ${res.coins} banked, team ${res.team}${res.seated ? ' (new)' : ''}${capped}`
     );
     events.emit('gift', { ev, res });
     noteFollow(ev);
@@ -631,8 +699,15 @@ export function createBridge(config = {}) {
       const added = turn.roses(ev.userId, ev.repeat ?? 1);
       if (added) log(`roses: +${added}ms for ${ev.displayName ?? ev.userId}`);
     }
-    if (Number(ev.coins ?? 0) === STEAL_COINS) {
-      if (!turn.steal(ev.userId, { paid: true })) log(`steal refused: ${ev.displayName ?? ev.userId}`);
+    if (Number(ev.giftId) === FUTURE_ENCOUNTER_GIFT_ID) {
+      // The gift itself is the purchase; applyGift already consumed its coins
+      // instead of banking them as turns. `purchase: true` only says the price
+      // is paid; the steal still refuses a teammate as the target.
+      if (res.purchase !== 'steal') {
+        log(`steal refused: ${ev.displayName ?? ev.userId} (Future Encounter underpaid)`);
+      } else if (!turn.steal(ev.userId, { purchase: true })) {
+        log(`steal refused: ${ev.displayName ?? ev.userId}`);
+      }
     }
     if (Number(ev.giftId) === MONEY_GUN_GIFT_ID) {
       moneyGun(teamBefore, ev.displayName ?? ev.userId);
@@ -694,17 +769,36 @@ export function createBridge(config = {}) {
   }
 
   let ticker = null;
+  let lastPhase = null;
+  let phaseSince = Date.now();
+  let phaseAlert = false;
 
   async function start() {
-    ticker = setInterval(() => {
-      turn.tick(game.state);
-      menu.tick();
-      likes.flush();
-      publishOverlay();
-    }, TICK_MS);
+    ticker = setInterval(pump, TICK_MS);
     await Promise.all([tikbox.start(), game.start()]);
     publishOverlay();
     return bridge;
+  }
+
+  /** One bridge beat. Split out so tests can drive it without waiting. */
+  function pump() {
+    const s = game.state;
+    if (s) {
+      if (s.phase !== lastPhase) {
+        lastPhase = s.phase;
+        phaseSince = Date.now();
+        phaseAlert = false;
+      }
+      if ((s.phase === 'INTERLUDE' || s.phase === 'RESULT') &&
+          !phaseAlert && Date.now() - phaseSince > cfg.phaseStuckMs) {
+        phaseAlert = true;
+        log(`match_stuck phase=${s.phase} for=${Date.now() - phaseSince}ms round=${s.round}`);
+      }
+    }
+    turn.tick(s, { connected: game.connected, stateAt: game.stateAt });
+    menu.tick();
+    likes.flush();
+    publishOverlay();
   }
 
   function close() {
@@ -740,6 +834,8 @@ export function createBridge(config = {}) {
     tikbox,
     events,
     overlayPayload: buildOverlayPayload,
+    control: applyControl,
+    pump,
     start,
     close,
   };
