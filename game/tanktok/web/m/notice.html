@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · notice</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/m/pane.css">
+<style>
+/* NOTICE — one line for one viewer: "@name your Future Encounter is queued".
+ *
+ * Address first: if the line opens with an @handle it is split off and set
+ * heavier in that viewer's team colour, so the person it belongs to catches it
+ * in a moving chat. The handle is matched against the roster, so the colour is
+ * a fact, not decoration. Everything else stays in one weight of off-white.
+ *
+ * The gold tick on the left is the pane's only mark; it is the same 2px tick
+ * the players list gives the player on the clock.
+ */
+.pane {
+  --pc: #fae1d5;
+  --u: clamp(14px, min(3.2vw, 13vh), 48px);
+  display: grid;
+  align-items: center;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: .6em;
+  animation: rise .38s cubic-bezier(.2, .85, .2, 1) both;
+}
+
+.mark {
+  flex: 0 0 auto;
+  width: max(2px, .26vh);
+  height: 1.5em;
+  background: var(--ink-2);
+  opacity: .6;
+}
+
+.txt {
+  font-size: 1.3em;
+  font-weight: 600;
+  line-height: 1.22;
+  letter-spacing: -.006em;
+  color: var(--ink-2);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.txt b { font-weight: 700; color: var(--ink); }
+.txt b.ta { color: var(--a-pale); }
+.txt b.tb { color: var(--b-pale); }
+</style>
+</head>
+<body data-pane="notice">
+<div class="pane">
+  <div class="line" id="line">
+    <span class="mark" id="mark"></span>
+    <span class="txt" id="txt"></span>
+  </div>
+</div>
+<script src="/m/mstate.js"></script>
+<script>
+(() => {
+  const T = window.TankTok;
+  const txt = document.getElementById('txt');
+  const line = document.getElementById('line');
+  const mark = document.getElementById('mark');
+
+  /* A notice that never clears is a real failure mode (a stale sticky frame
+     re-sent by the bridge), and it would sit in the safe band all match. Twenty
+     seconds is long enough for any one notice and short enough to forget. A new
+     text re-arms it. */
+  const HOLD_MS = 20000;
+  let key = '', expiry = 0, drawn = '';
+
+  function teamOf(m, name) {
+    const want = name.replace(/^@/, '').toLowerCase();
+    for (let t = 0; t < 2; t++) {
+      if (((m.teams && m.teams[t]) || []).some((p) => p.name.toLowerCase() === want)) return t;
+    }
+    return -1;
+  }
+
+  function render(m) {
+    const text = String((m.notice && m.notice.text) || '');
+    if (!text || text === drawn) return;
+    drawn = text;
+
+    const lead = text.match(/^@\S+\s*/);
+    const head = lead ? lead[0].trim() : '';
+    const rest = lead ? text.slice(lead[0].length) : text;
+    const team = head ? teamOf(m, head) : -1;
+
+    txt.innerHTML = (head ? '<b class="' + (team === 1 ? 'tb' : team === 0 ? 'ta' : '')
+      + '">' + T.esc(head) + '</b> ' : '') + T.esc(rest);
+    mark.style.background = team === 1 ? 'var(--b)' : team === 0 ? 'var(--a)' : 'var(--ink-2)';
+
+    /* Restart the entrance when the text changes; the element is reused so a
+       same-frame repaint cannot make it flicker. */
+    line.style.animation = 'none';
+    void line.offsetWidth;
+    line.style.animation = '';
+  }
+
+  T.boot('notice', {
+    has: (m) => {
+      const t = String((m && m.notice && m.notice.text) || '');
+      if (!t) return false;
+      if (m.demo) return true;          /* a preview must not time out */
+
+      if (t !== key) { key = t; expiry = Date.now() + HOLD_MS; }
+      return Date.now() < expiry;
+    },
+    render,
+  });
+})();
+</script>
+</body>
+</html>

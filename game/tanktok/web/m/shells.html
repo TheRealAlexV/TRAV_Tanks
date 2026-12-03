@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · shells</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/m/pane.css">
+<style>
+/* SHELLS — the gifter's picker.
+ *
+ * Portrait, so nine choices are a 3x3 pad rather than a 3-card row. The number
+ * leads every cell because the number is what the viewer types ("3"); the name
+ * is the largest thing in the cell, and there is no blurb: at this size a
+ * one-line explanation is unreadable on a phone, and the name is the choice.
+ *
+ * The lattice is drawn with interior hairlines only, so the pad reads as a
+ * keyboard and still has no fill. A 2px rule under the header is the menu
+ * clock, same as the turn clock in the HUD.
+ */
+.pane {
+  --pc: #ff965a;
+  --u: clamp(11px, min(1.9vw, 3.2vh), 34px);
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: .55em;
+  padding-top: .3em;
+  --lat: rgba(250, 225, 213, .17);
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: .5em;
+  animation: rise .45s cubic-bezier(.2, .85, .2, 1) both;
+}
+.gifter {
+  font-size: 1.15em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.loads { flex: 0 0 auto; }
+.loads b { font-size: 1.3em; }
+.clk {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: .12em;
+  color: var(--gold);
+}
+.clk .v { font-size: 1.45em; font-weight: 700; line-height: 1; }
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  min-height: 0;
+  animation: fade .5s .08s ease both;
+}
+
+.cell {
+  display: flex;
+  align-items: center;
+  gap: .5em;
+  min-width: 0;
+  padding: .2em .6em;
+  border-top: var(--hair) solid var(--lat);
+  border-left: var(--hair) solid var(--lat);
+}
+.cell:nth-child(3n + 1) { border-left: 0; }
+.cell:nth-child(-n + 3) { border-top: 0; }
+
+.cell .n {
+  flex: 0 0 auto;
+  font-size: .78em;
+  color: var(--ink-3);
+  letter-spacing: 0;
+}
+.cell .t {
+  font-size: 1.42em;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: -.012em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+</style>
+</head>
+<body data-pane="shells">
+<div class="pane">
+  <div class="head">
+    <span class="gifter" id="gifter">MARCUS</span>
+    <span class="micro loads">LOADS TEAM <b class="ta" id="team">A</b></span>
+    <span class="clk"><span class="fig v" id="sec">18</span></span>
+  </div>
+  <div class="rule" id="menuRule"><i id="fill"></i></div>
+  <div class="grid" id="grid"></div>
+</div>
+<script src="/m/mstate.js"></script>
+<script>
+(() => {
+  const T = window.TankTok;
+  const $ = (id) => document.getElementById(id);
+  const grid = $('grid'), gifter = $('gifter'), team = $('team');
+  const sec = $('sec'), fill = $('fill'), rule = $('menuRule');
+
+  let key = '', endsAt = 0, total = 20, drawn = '';
+
+  /* The menu carries relative seconds, so the deadline is local from the frame
+     that first showed it. Expired means nothing to show, and nothing to show
+     means zero pixels: a picker that outlives its window invites late picks. */
+  function menuOf(m) {
+    const menu = m && m.shellMenu;
+    if (!menu) { key = ''; endsAt = 0; return null; }
+    const shells = (menu.shells && menu.shells.length ? menu.shells : T.SHELLS).slice(0, 9);
+    const k = [menu.gifter, menu.page || 1, shells.length].join('|');
+    if (k !== key) {
+      key = k;
+      total = Number(menu.total) || Number(menu.seconds) || 20;
+      endsAt = performance.now() + (Number(menu.seconds) || total) * 1000;
+    }
+    if (m.demo && endsAt - performance.now() <= 0) endsAt = performance.now() + total * 1000;
+    return { menu, shells, left: Math.max(0, (endsAt - performance.now()) / 1000) };
+  }
+
+  function render(m) {
+    const s = menuOf(m);
+    if (!s) { drawn = ''; return; }
+    if (s.menu.gifter !== drawn) {
+      drawn = s.menu.gifter;
+      gifter.textContent = s.menu.gifter || '';
+      team.textContent = Number(s.menu.team) === 1 ? 'B' : 'A';
+      team.className = Number(s.menu.team) === 1 ? 'tb' : 'ta';
+      grid.innerHTML = s.shells.map((sh, i) => {
+        const name = Array.isArray(sh) ? sh[0] : sh.name;
+        return '<div class="cell"><span class="n fig">' + T.pad2(i + 1) + '</span>'
+          + '<span class="t">' + T.esc(name || '') + '</span></div>';
+      }).join('');
+    }
+    tick(m);
+  }
+
+  function tick(m) {
+    const s = menuOf(m);
+    if (!s) return;
+    sec.textContent = T.pad2(Math.ceil(s.left));
+    fill.style.width = (Math.min(1, s.left / total) * 100).toFixed(2) + '%';
+    rule.classList.toggle('low', s.left <= 5);
+  }
+
+  T.boot('shells', {
+    has: (m) => {
+      const s = menuOf(m);
+      return !!s && s.left > 0;
+    },
+    render,
+    tick,
+  });
+})();
+</script>
+</body>
+</html>

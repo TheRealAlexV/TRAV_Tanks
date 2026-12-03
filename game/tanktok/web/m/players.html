@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · players</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/m/pane.css">
+<style>
+/* PLAYERS — who is seated and what they hold, for both teams at once.
+ *
+ * The box never changes shape: rows are one fixed height (2.5em) and the list
+ * hangs from the top, so two players and eight players look like the same
+ * object with a different amount of ink. Eight is the budget; anything beyond
+ * it is clipped, and the seat count in the column head says so.
+ *
+ * Credits are plain figures in the team's own colour, right-aligned and tabular
+ * so a column of them lines up. The word "credits" appears once, in the head.
+ */
+.pane {
+  --pc: #5ae6a0;
+  --u: clamp(10px, min(1.9vw, 4.2vh), 34px);
+  padding-top: .3em;
+}
+
+.cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: min(5.5vw, 3em);
+  align-items: start;
+}
+.col { --tc: var(--a); }
+.col.b { --tc: var(--b); }
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: .4em;
+  padding-bottom: .28em;
+}
+.head b { font-size: 1.05em; font-weight: 700; line-height: 1; color: var(--tc); }
+.head .count {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: .35em;
+}
+.head .count b { font-size: .82em; color: var(--tc); }
+
+.hair {
+  height: var(--hair);
+  background: var(--tc);
+  opacity: .3;
+  margin-bottom: .5em;
+}
+
+.rows { display: grid; grid-auto-rows: 2.5em; }
+.row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  gap: .5em;
+  padding-left: .55em;
+}
+.row .nm {
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row .cr { font-size: 1.05em; font-weight: 700; color: var(--tc); }
+/* Nothing to spend is a fact worth muting, not a colour. */
+.row .cr.zero { color: var(--ink-3); }
+
+/* The player on the clock: their name takes the team colour and a 2px tick
+   marks the row. A tick, not a highlight — nothing gets a fill. */
+.row.on .nm { color: var(--tc); }
+.row.on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: .45em;
+  bottom: .45em;
+  width: var(--rule);
+  background: var(--tc);
+}
+
+/* Staggered entrance, first paint only; later frames arrive without moving. */
+body.first .row {
+  animation: rise .45s cubic-bezier(.2, .85, .2, 1) both;
+  animation-delay: calc(var(--i) * 35ms);
+}
+</style>
+</head>
+<body data-pane="players">
+<div class="pane" id="pane">
+  <div class="cols">
+    <section class="col a" data-team="0">
+      <div class="head">
+        <span class="micro">TEAM</span><b class="ta">A</b>
+        <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
+      </div>
+      <div class="hair"></div>
+      <div class="rows" data-rows></div>
+    </section>
+    <section class="col b" data-team="1">
+      <div class="head">
+        <span class="micro">TEAM</span><b class="tb">B</b>
+        <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
+      </div>
+      <div class="hair"></div>
+      <div class="rows" data-rows></div>
+    </section>
+  </div>
+</div>
+<script src="/m/mstate.js"></script>
+<script>
+(() => {
+  const T = window.TankTok;
+  const MAX = 8;
+  const cols = [...document.querySelectorAll('.col')];
+  let sig = '';
+  let firstDone = false;
+
+  function row(p, i) {
+    const up = p.up ? ' on' : '';
+    return '<div class="row' + up + '" style="--i:' + i + '">'
+      + '<span class="nm">' + T.esc(p.name) + '</span>'
+      + '<span class="cr fig' + (p.credits ? '' : ' zero') + '">' + p.credits + '</span>'
+      + '</div>';
+  }
+
+  function render(m) {
+    const teams = (m && m.teams) || [[], []];
+    const next = teams.map((t) => t.map((p) => p.name + p.credits + (p.up ? 1 : 0)).join(','))
+      .join('|');
+    if (next === sig) return;
+    sig = next;
+    if (!firstDone) {
+      firstDone = true;
+      document.body.classList.add('first');
+      setTimeout(() => document.body.classList.remove('first'), 1100);
+    }
+    cols.forEach((col, t) => {
+      const list = teams[t] || [];
+      col.querySelector('[data-count]').textContent = String(list.length);
+      col.querySelector('[data-rows]').innerHTML = list.slice(0, MAX)
+        .map((p, i) => row(p, i)).join('');
+    });
+  }
+
+  setTimeout(() => document.body.classList.remove('first'), 1100);
+
+  T.boot('players', {
+    has: (m) => !!(m && m.teams && (m.teams[0].length || m.teams[1].length)),
+    render,
+  });
+})();
+</script>
+</body>
+</html>

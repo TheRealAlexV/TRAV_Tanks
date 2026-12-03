@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · hud</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/m/pane.css">
+<style>
+/* HUD — the only always-on pane, so it carries the strongest hierarchy and the
+ * only heavy figures in the set. One line of type, no box: round, score, whose
+ * turn, seconds left. The countdown is the underline: a 2px rule that drains
+ * left to right under the whole line, so the clock is readable at a glance
+ * without reading a digit. Designed for a 1080x260 crop and top-anchored, so it
+ * sits at the top of whatever box the operator gives it. */
+.pane {
+  --pc: #ffd15c;
+  --u: clamp(14px, min(3.6vw, 17vh), 54px);
+  display: grid;
+  align-content: start;
+  gap: .3em;
+  padding-top: .34em;
+}
+
+.rail {
+  display: flex;
+  align-items: baseline;
+  gap: .55em;
+  white-space: nowrap;
+  animation: rise .5s cubic-bezier(.2, .85, .2, 1) both;
+}
+
+.rnd { font-size: .72em; letter-spacing: .1em; color: var(--ink-3); }
+
+.vbar {
+  align-self: center;
+  width: 1px;
+  height: .8em;
+  background: var(--ink-3);
+  opacity: .55;
+}
+
+.sc { display: inline-flex; align-items: baseline; gap: .28em; }
+.sc b { font-size: .6em; font-weight: 700; letter-spacing: .06em; }
+.sc em { font-size: 1.5em; font-weight: 700; font-style: normal; line-height: 1; }
+.sc i {
+  /* a hairline between the two scores; nudged up to sit on the middle of the
+     digits instead of the baseline, where a dash reads as a stray mark */
+  position: relative;
+  top: -.58em;
+  width: .36em;
+  margin: 0 .14em;
+  height: max(2px, .16vh);
+  background: var(--ink-3);
+}
+
+.who {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .45em;
+  margin-left: auto;
+  min-width: 0;
+}
+.nm {
+  font-size: 1.4em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -.012em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.clk { display: inline-flex; align-items: baseline; gap: .12em; color: var(--gold); }
+.clk .v { font-size: 2.15em; font-weight: 700; line-height: 1; }
+
+.rule { animation: fade .9s .1s ease both; }
+</style>
+</head>
+<body data-pane="hud">
+<div class="pane">
+  <div class="rail">
+    <span class="rnd fig" id="rnd">R03</span>
+    <span class="vbar" id="vbar"></span>
+    <span class="sc">
+      <b class="ta" id="ta">A</b>
+      <em class="fig" id="sa">2</em>
+      <i></i>
+      <em class="fig" id="sb">1</em>
+      <b class="tb" id="tb">B</b>
+    </span>
+    <span class="who" id="who">
+      <span class="micro" id="ph">AIMING</span>
+      <span class="nm" id="nm">VESPER</span>
+    </span>
+    <span class="clk" id="clk"><span class="fig v" id="sec">24</span></span>
+  </div>
+  <div class="rule" id="clockRule"><i id="fill"></i></div>
+</div>
+<script src="/m/mstate.js"></script>
+<script>
+(() => {
+  const T = window.TankTok;
+  const $ = (id) => document.getElementById(id);
+  const rnd = $('rnd'), vbar = $('vbar'), who = $('who'), nm = $('nm'), ph = $('ph');
+  const clk = $('clk'), sec = $('sec'), fill = $('fill'), rule = $('clockRule');
+
+  function setClock(m) {
+    const s = T.secsLeft(m);
+    if (s == null) {
+      clk.style.display = 'none';
+      rule.style.display = 'none';
+      return;
+    }
+    clk.style.display = '';
+    rule.style.display = '';
+    sec.textContent = T.pad2(Math.ceil(s));
+    const total = m.clock.total || 30;
+    fill.style.width = (Math.max(0, Math.min(1, s / total)) * 100).toFixed(2) + '%';
+    rule.classList.toggle('low', s <= 5);
+  }
+
+  T.boot('hud', {
+    has: (m) => !!(m && (m.round > 0 || m.current || m.clock.seconds != null
+      || (m.teams && (m.teams[0].length || m.teams[1].length)))),
+    render(m) {
+      const round = Number(m.round) || 0;
+      rnd.textContent = 'R' + T.pad2(round);
+      rnd.style.display = round ? '' : 'none';
+      vbar.style.display = round ? '' : 'none';
+
+      const wins = m.wins || [0, 0];
+      $('sa').textContent = String(Number(wins[0]) || 0);
+      $('sb').textContent = String(Number(wins[1]) || 0);
+
+      /* Whose turn, in their own colour: the team tells the viewer which tank
+         is about to move without a legend. The phase is a qualifier of that
+         name, so it never appears alone while a turn is just aiming — the game
+         already shows that. It does appear alone when play has stopped, which
+         is the one case the picture cannot say by itself. */
+      const c = m.current;
+      const label = T.phaseLabel(m);
+      const stopped = /PAUSED|ROUND OVER|MATCH OVER|WAITING|OVER/.test(label);
+      if (c) {
+        nm.textContent = c.name;
+        nm.className = 'nm ' + (c.team === 1 ? 'tb' : 'ta');
+        nm.style.display = '';
+        ph.textContent = label;
+        who.style.display = '';
+      } else if (stopped) {
+        nm.textContent = '';
+        nm.style.display = 'none';
+        ph.textContent = label;
+        who.style.display = '';
+      } else {
+        who.style.display = 'none';
+      }
+
+      setClock(m);
+    },
+    tick: setClock,
+  });
+})();
+</script>
+</body>
+</html>

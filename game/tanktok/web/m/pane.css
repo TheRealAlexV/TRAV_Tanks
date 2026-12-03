@@ -1,0 +1,169 @@
+/* tanktok · portrait panes (web/m)
+ *
+ * Five separate OBS browser sources, one skin. It reads as the same object as
+ * the game: the palette is sampled from the live panel, and every figure is the
+ * same mono the in-game HUD uses.
+ *
+ * Three rules hold the set together:
+ *   1. No panels, no scrims, no fills. Structure is alignment, hairline rules
+ *      and empty space. At most one element per pane may carry a surface, and
+ *      in this set that element is the layout-mode tag (operator only).
+ *   2. Every figure is tabular mono. Every label is uppercase, letterspaced and
+ *      smaller than any figure. Nothing is both a label and a figure.
+ *   3. A rule (a 2px line) always means time, and always drains left to right:
+ *      turn clock, shell-menu clock, ticker dwell. Nothing else gets a rule.
+ *
+ * Legibility over video comes from weight, size and one tight shadow recipe
+ * (--ink-shadow, in em so it scales with the type). Contrast is ours to earn
+ * because TikTok puts white text straight on the picture.
+ *
+ * Type scales off the browser-source box, never a fixed stage: every page is
+ * 100vw x 100vh and its --u is a clamp() of vw and vh, so 720 and 1080 wide
+ * both work and a 1080x260 crop is as valid as a 1080x1920 one.
+ */
+
+:root {
+  --ink: #fae1d5;          /* warm off-white, the game's moon */
+  --ink-2: #d9c3b9;
+  --ink-3: #bda7a0;        /* labels only, never a sentence */
+  --a: #5ae6a0;            /* Team A teal */
+  --a-pale: #b8f5d6;
+  --b: #ff965a;            /* Team B pale orange */
+  --b-pale: #ffc9a4;
+  --gold: #ffd15c;         /* the clock, and nothing else */
+  --heart: #ff526c;
+
+  --mono: "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas,
+          "Courier New", monospace;
+  --sans: "Ubuntu Sans", "Ubuntu", "DejaVu Sans", "Segoe UI", system-ui,
+          sans-serif;
+
+  /* Tight, no blur halo > .45em: reads as an outline at 20px and as a shadow
+     at 90px, without fogging the video behind it. */
+  --ink-shadow: 0 .012em .02em rgba(2, 5, 9, .92),
+                0 .06em .14em rgba(2, 5, 9, .8),
+                0 .02em .45em rgba(2, 5, 9, .38);
+
+  --hair: max(1px, .14vh);      /* lattice / separators */
+  --rule: clamp(2px, .22vh, 4px); /* the time rules, deliberately heavier */
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  font-family: var(--sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  cursor: default;
+  user-select: none;
+}
+
+/* ---- the pane itself ----------------------------------------------------
+   Hidden means hidden: no border, no placeholder, no background. A pane that
+   has nothing to say must cost zero painted pixels, so it is switched off with
+   visibility (which paints nothing) instead of display, leaving each page free
+   to own its own layout mode. */
+.pane {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  font-size: var(--u, 20px);
+  line-height: 1.2;
+  padding-inline: .45em;
+  text-shadow: var(--ink-shadow);
+}
+body.on > .pane { visibility: visible; }
+
+/* ---- primitives --------------------------------------------------------- */
+.micro {
+  font-family: var(--mono);
+  font-size: .42em;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: .2em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.fig {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.01em;
+}
+
+.ta { color: var(--a); }
+.tb { color: var(--b); }
+.dim { color: var(--ink-3); }
+
+/* The only line that means anything: time remaining. */
+.rule {
+  position: relative;
+  width: 100%;
+  height: var(--rule);
+  background: rgba(250, 225, 213, .17);
+  overflow: hidden;
+}
+.rule > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 100%;
+  background: var(--gold);
+  transition: width .12s linear;
+}
+.rule.low > i { background: var(--heart); }
+
+/* Rows arrive together, once, and then stop moving. */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(.5em); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes fade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+/* ---- layout mode (operator arranging sources in OBS) --------------------
+   layout.force === true on the state, or ?layout=1 for local review. Every
+   enabled pane paints its own frame and its own name, in its own colour, and
+   nothing else if it has no content. A pane switched off in layout.panes paints
+   nothing at all, even here. */
+body.is-layout > .pane {
+  outline: var(--rule) dashed var(--pc, var(--ink-2));
+  outline-offset: calc(-1 * var(--rule));
+}
+
+.pane-tag {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 9;
+  display: none;
+  padding: .5em .7em .55em;
+  font-family: var(--mono);
+  font-size: clamp(11px, 1.9vh, 26px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: #07100c;
+  background: var(--pc, var(--ink-2));  /* the one surface in the set */
+  text-shadow: none;
+  white-space: nowrap;
+}
+body.is-layout .pane-tag { display: block; }
+
+::-webkit-scrollbar { width: 0; height: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

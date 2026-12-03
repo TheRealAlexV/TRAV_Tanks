@@ -977,6 +977,12 @@ class Server:
             self._http(client, 400, b"only GET is served")
             return
         name = STATIC.get(path)
+        if name is None and path.startswith("/m/"):
+            # Portrait pane set: one browser source per pane, served straight out
+            # of web/m. Flat directory only, so a request cannot climb out of it.
+            rel = path[3:]
+            if rel and "/" not in rel and ".." not in rel and Path(rel).suffix in CONTENT_TYPES:
+                name = "m/" + rel
         if name is None:
             self._http(client, 404, b"not found")
             return
