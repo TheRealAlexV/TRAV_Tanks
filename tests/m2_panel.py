@@ -42,6 +42,9 @@ PLAN_STATE_KEYS = {
     # Added by the pre-air review: the bridge clock must see the pause (B5) and the
     # overlay must see which seats a bot holds (B2).
     "paused", "bots",
+    # Added by the portrait overlay set: the pane toggles travel on the frame the
+    # panes already parse, so the key is always present, never optional.
+    "layout",
 }
 PLAN_TANK_KEYS = {"index", "team", "hp", "max_hp", "alive", "ammo", "charge"}
 

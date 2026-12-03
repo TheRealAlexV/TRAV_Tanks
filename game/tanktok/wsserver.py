@@ -120,8 +120,12 @@ CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
 # the tank whose turn it is, and only while no operator has taken it over.
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
-    "seat", "kick", "credits", "reset", "effect", "overlay",
+    "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
 })
+# The portrait overlay set: which panes the operator is showing.  This is panel
+# state, not an OBS scene: the server tells the overlays what was asked for and
+# never arranges anything itself.  Pane ids are fixed; unknown ones are ignored.
+LAYOUT_PANES = ("hud", "players", "notice", "shells", "rules")
 REFUSE_LOG_INTERVAL = 5.0     # seconds between log lines for the same refusal
 # At most one refusal detail line per (client, command, reason) per second; the
 # rest are counted and summarised in one rollup when the window closes.
@@ -224,6 +228,11 @@ class Server:
         # Sticky state, not a heartbeat: only a match end/restart or an operator
         # reset clears it, so silence never blanks a live overlay.
         self.overlay: dict = {}
+        # Layout: which portrait panes the operator shows.  Always on the 0x03
+        # frame (additive key) so a pane reads it from the same frame it already
+        # parses; operator-only to change, defaults to everything visible.
+        self.layout: dict = {"force": False,
+                             "panes": {pane: True for pane in LAYOUT_PANES}}
         self._refused_at: dict[str, float] = {}
         self._refusal_log: dict[tuple, dict] = {}
         self.rng = random.Random()
@@ -691,6 +700,11 @@ class Server:
             self.log(f"overlay: cleared ({reason})")
             self._last_state_json = None
 
+    def layout_payload(self) -> dict:
+        """A copy of the layout block: a frame never hands out live state."""
+        return {"force": self.layout["force"],
+                "panes": dict(self.layout["panes"])}
+
     def state_payload(self, now: float | None = None) -> dict:
         """One state frame: the arena's view, the bridge overlay, and server truth."""
         state = self.arena.state()
@@ -700,6 +714,9 @@ class Server:
         # forge the pause flag or claim a bot seat it does not hold.
         state["paused"] = bool(self.paused)
         state["bots"] = list(self._bot_attached)
+        # Unconditional, additive: the portrait panes read it from the frame they
+        # already parse, and the shape does not depend on anyone having touched it.
+        state["layout"] = self.layout_payload()
         # The bridge must not bill a turn an operator is driving by hand. Only
         # present while a takeover is active, so the base frame shape is stable.
         if self.takeover is not None:
@@ -1146,7 +1163,8 @@ class Server:
             self._reply(client, {"ok": ok, "cmd": kind, "i": index})
         elif kind in CONTROL_COMMANDS:
             self._relay_control(client, kind, command)
-        elif kind in ("pause", "resume", "takeover", "release", "inject", "mode"):
+        elif kind in ("pause", "resume", "takeover", "release", "inject", "mode",
+                      "layout"):
             self._reply(client, self._operate(client, kind, command))
 
     def _reply(self, client: Client, payload: dict) -> None:
@@ -1264,8 +1282,40 @@ class Server:
             return self._inject(command)
         if kind == "mode":
             return self._set_mode(command)
+        if kind == "layout":
+            return self._set_layout(command)
         # Unknown / un-routed console command: refuse instead of pretending.
         return {"ok": False, "reason": "unknown-command", "cmd": kind}
+
+    def _set_layout(self, command: dict) -> dict:
+        """Merge one operator layout command; a refused batch changes nothing.
+
+        A partial ``panes`` map merges into the current one, an unknown pane id is
+        ignored, and a value that is not a boolean refuses the whole command, so
+        the panel never half-applies a typo.
+        """
+        panes = command.get("panes", {})
+        if panes is None:
+            panes = {}
+        if not isinstance(panes, dict):
+            return {"ok": False, "reason": "bad-args", "cmd": "layout",
+                    "layout": self.layout_payload()}
+        updates: dict[str, bool] = {}
+        for name, value in panes.items():
+            if name not in self.layout["panes"]:
+                continue                      # a pane id this build does not have
+            if not isinstance(value, bool):
+                return {"ok": False, "reason": "bad-args", "cmd": "layout",
+                        "layout": self.layout_payload()}
+            updates[name] = value
+        force = command.get("force", self.layout["force"])
+        if not isinstance(force, bool):
+            return {"ok": False, "reason": "bad-args", "cmd": "layout",
+                    "layout": self.layout_payload()}
+        self.layout["force"] = force
+        self.layout["panes"].update(updates)
+        self._push_state(self.clock)          # panes see it without waiting a tick
+        return {"ok": True, "cmd": "layout", "layout": self.layout_payload()}
 
     @staticmethod
     def _command_index(command: dict) -> int | None:

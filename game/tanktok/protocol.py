@@ -11,7 +11,10 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
     0x03  STATE  UTF-8 JSON, the dict from PLAN 5.10:
                  {mode, phase, turn, round, wins, wind, finished,
                   likesToNextSpecial, tanks:[{index, team, hp, max_hp,
-                  alive, ammo, charge}]}
+                  alive, ammo, charge}],
+                  layout:{force, panes:{hud, players, notice, shells, rules}}}
+                 ``layout`` is always present, touched or not: panes read it from
+                 the frame they already parse.
                  Sent at 4 Hz and whenever the dict changes.
 
 Cell record, little endian, ``struct <HHI6B``, 14 bytes::
@@ -28,6 +31,9 @@ Client -> server, **text** WebSocket frames, one JSON object each:
     {"t":"power", "i":0, "p":80}          set power, keep the stored angle
     {"t":"fire",  "i":0, "nonce":"..."}   fire with the last aim/power
     {"t":"state"}                         answer with one 0x03 state now
+
+    Operator-only: ``{"t":"layout","force":true,"panes":{"hud":false}}`` merges
+    the named panes (unknown ids ignored) and answers with the resulting block.
 
 ``i`` is the tank index from the state message, not the team.
 

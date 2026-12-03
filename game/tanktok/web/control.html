@@ -57,6 +57,11 @@
   button:hover { border-color: var(--a-mid); color: var(--a-pale); }
   button[data-danger="true"] { color: var(--b-pale); border-color: var(--b-mid); }
   button[data-armed="true"] { background: var(--b-mid); color: var(--ground-deep); }
+  /* Layout toggles: pressed is border + colour + the ●/○ mark in the label, so
+     the state is never carried by colour alone. */
+  .tog[aria-pressed="true"] { border-color: var(--a-mid); color: var(--a-pale); }
+  .tog[aria-pressed="false"] { color: var(--dim); }
+  .tog:disabled { opacity: .45; cursor: default; }
 
   #log {
     margin: 0; padding: 4px 6px; list-style: none;
@@ -156,6 +161,20 @@
           <button type="button" id="eff-special">special round</button>
         </div>
       </div>
+
+      <div class="group" id="layout-group">
+        <span class="eyebrow">layout <span class="hint">(portrait panes)</span></span>
+        <div class="row">
+          <button type="button" id="layout-force" class="tog" aria-pressed="false">○ show all panes</button>
+        </div>
+        <div class="row" id="layout-panes">
+          <button type="button" class="tog" data-pane="hud" aria-pressed="true">● hud</button>
+          <button type="button" class="tog" data-pane="players" aria-pressed="true">● players</button>
+          <button type="button" class="tog" data-pane="notice" aria-pressed="true">● notice</button>
+          <button type="button" class="tog" data-pane="shells" aria-pressed="true">● shells</button>
+          <button type="button" class="tog" data-pane="rules" aria-pressed="true">● rules</button>
+        </div>
+      </div>
     </div>
 
     <div>
@@ -207,7 +226,11 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var log = $("log");
-  var state = { role: "viewer", paused: false, takeover: null, ffa: false };
+  var state = { role: "viewer", paused: false, takeover: null, ffa: false,
+                // Mirrors the server defaults until the first 0x03 arrives; the
+                // frame then overwrites it, so the panel can never drift.
+                layout: { force: false, panes: { hud: true, players: true,
+                          notice: true, shells: true, rules: true } } };
 
   function stamp() {
     var d = new Date();
@@ -299,6 +322,7 @@
         addLog("takeover", msg.takeover === null ? "released" : msg.takeover);
         return;
       }
+      if ("layout" in msg) { applyLayout(msg.layout); }
       addLog("reply", msg);
     }
   }
@@ -330,6 +354,7 @@
       span.appendChild(hearts);
       hp.appendChild(span);
     });
+    if (s.layout) { applyLayout(s.layout); }
   }
 
   // ---- sending -------------------------------------------------------------
@@ -399,6 +424,51 @@
       if (kind === "ffa") { ffaLabel(state.ffa); }
     });
   });
+
+  // ---- layout: one compact block, mirrors the state frame -------------------
+  function paintLayout() {
+    var l = state.layout;
+    var force = !!l.force;
+    var master = $("layout-force");
+    master.setAttribute("aria-pressed", force ? "true" : "false");
+    master.textContent = (force ? "● " : "○ ") + "show all panes";
+    Array.prototype.forEach.call(
+      document.querySelectorAll("#layout-panes button[data-pane]"),
+      function (btn) {
+        var pane = btn.getAttribute("data-pane");
+        // While "show all panes" is on it is the truth: every pane shows, and a
+        // per-pane toggle would lie, so it stays disabled until the master is off.
+        var on = force || l.panes[pane] !== false;
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.disabled = force;
+        btn.textContent = (on ? "● " : "○ ") + pane;
+      }
+    );
+  }
+
+  function applyLayout(layout) {
+    if (!layout || typeof layout !== "object") { return; }
+    var panes = state.layout.panes;
+    if (layout.panes && typeof layout.panes === "object") { panes = layout.panes; }
+    state.layout = { force: !!layout.force, panes: panes };
+    paintLayout();
+  }
+
+  $("layout-force").addEventListener("click", function () {
+    cmd("layout", { force: !state.layout.force }, "layout");
+  });
+  Array.prototype.forEach.call(
+    document.querySelectorAll("#layout-panes button[data-pane]"),
+    function (btn) {
+      btn.addEventListener("click", function () {
+        var pane = btn.getAttribute("data-pane");
+        var next = {};
+        next[pane] = state.layout.panes[pane] === false;
+        cmd("layout", { panes: next }, "layout " + pane);
+      });
+    }
+  );
+  paintLayout();
 
   $("cr-set").addEventListener("click", function () {
     cmd("credits", { user_id: text("user"), set: num("cr-amount") }, "credits set");
