@@ -582,7 +582,10 @@
   function apply(m) {
     currentModel = m;
     demoMode = !!m.demo;
-    renderNotice(m.notice);
+    /* Notices belong on /turn, the persistent viewer frame. /shells is a
+       menu-only broadcast source, so anything it paints outlives the menu: that
+       page must never show a notice (passing null also drops a stale one). */
+    renderNotice(page === 'turn' ? m.notice : null);
     if (page === 'turn') renderTurn(m);
     else if (page === 'roster') renderRoster(m);
     else if (page === 'shells') renderShells(m);
