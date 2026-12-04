@@ -186,9 +186,12 @@ def case_overlay(c1: WSClient, c2: WSClient) -> str:
     c1.send_json({"t": "overlay", "data": data})
     st = state_until(c2, lambda s: s.get("turn_viewer") is not None, 5.0)
     assert st["turn_viewer"] == data["turn_viewer"], st["turn_viewer"]
-    assert st["viewers"] == data["viewers"], st["viewers"]
+    # The frame adds each viewer's wallet balance; everything the bridge sent is intact.
+    got = [{k: v for k, v in viewer.items() if k != "coins"} for viewer in st["viewers"]]
+    assert got == data["viewers"], st["viewers"]
+    assert [viewer["coins"] for viewer in st["viewers"]] == [5, 2], st["viewers"]
     assert st["turn_seconds"] == 22.5, st["turn_seconds"]
-    return "overlay: second client saw turn_viewer, viewers and turn_seconds verbatim"
+    return "overlay: second client saw turn_viewer, viewers (plus coins) and turn_seconds verbatim"
 
 
 def case_heal(server, c1: WSClient, c2: WSClient) -> str:

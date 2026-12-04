@@ -45,6 +45,9 @@ PLAN_STATE_KEYS = {
     # Added by the portrait overlay set: the pane toggles travel on the frame the
     # panes already parse, so the key is always present, never optional.
     "layout",
+    # Portrait panes: the map in play and the active turn's loaded shell. Both
+    # come from the live battle, never from a banner string.
+    "map", "selected_shell",
 }
 PLAN_TANK_KEYS = {"index", "team", "hp", "max_hp", "alive", "ammo", "charge"}
 
@@ -280,6 +283,10 @@ def main() -> int:
         assert state is not None, "no 0x03 state reply"
         assert set(state) == PLAN_STATE_KEYS, (
             f"state keys {sorted(state)} != PLAN 5.10 {sorted(PLAN_STATE_KEYS)}")
+        assert isinstance(state["wind"], int), state["wind"]
+        assert isinstance(state["map"], str) and state["map"], state["map"]
+        assert set(state["selected_shell"]) == {"n", "name"}, state["selected_shell"]
+        assert state["selected_shell"]["n"] >= 1, state["selected_shell"]
         tanks = state["tanks"]
         assert isinstance(tanks, list) and tanks, "state has no tanks"
         for tank in tanks:

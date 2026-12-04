@@ -151,6 +151,7 @@ def load_shell(arena: Any, index: int, key: str) -> dict:
         grants[index] = {"prev": previous, "key": ammo.key}
     tank.ammo = ammo
     _put(scene, ammo.name, "SHELL LOADED", tank.color)
+    arena.event("shell", f"SHELL {arena.shell_slot(index, ammo.key):02d} · {ammo.name}", tank.team)
     return {"ok": True, "key": ammo.key, "previous": previous.key, "name": ammo.name, "reason": ""}
 
 
@@ -175,6 +176,7 @@ def restore_if_spent(arena: Any) -> dict:
             continue
         if tank is not None and tank.ammo.key == grant["key"]:
             tank.ammo = grant["prev"]
+            arena.event("shell", f"SHELL {arena.shell_slot(index, tank.ammo.key):02d} · {tank.ammo.name}", tank.team)
             restored.append(index)
         del grants[index]
     return {"ok": True, "restored": restored, "reason": ""}

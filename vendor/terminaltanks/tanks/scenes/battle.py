@@ -102,6 +102,7 @@ class BattleScene(Scene):
         warn = note.startswith("FINAL")
         self.banner = Banner(self.session.banner_title(), f"{note}   ·   {sub}" if note else sub,
                              Palette.DANGER if warn else Palette.PRIMARY, self.INTRO_TIME * (1.4 if warn else 1.0))
+        self._event("intro", f"{self.banner.text} · {m.name}")
 
     def _layout(self) -> Layout:
         s = self.app.screen
@@ -205,6 +206,7 @@ class BattleScene(Scene):
         self.guide_key = None
         if not volley and self._turn_start(tank):
             self.banner = Banner("UFO CHARGING", "", tank.color, 0.8)
+            self._event("banner", "UFO CHARGING", tank.team)
             self._end_turn()
             return
         if not volley:
@@ -212,6 +214,7 @@ class BattleScene(Scene):
         ready = self.session.config.special and tank.charge >= self.session.config.special_wait
         self.banner = Banner(self._turn_text(self.turn), "SPECIAL READY - FIRE FOR 3 DAMAGE!" if ready else self._wind_text(), tank.color,
                              0.9 if volley else 1.3)
+        self._event("banner", self.banner.text, tank.team)
         ctl = self._control(tank)
         if not volley:
             if not hasattr(self, "_audio_prepped"):
@@ -292,6 +295,12 @@ class BattleScene(Scene):
 
     def _fx_on(self) -> bool:
         return self.app.settings.effects
+
+    def _event(self, kind: str, text: str, team: int | None = None) -> None:
+        """One pane-facing happening. The arena numbers it; this scene just reports."""
+        bus = getattr(self.app, "event_bus", None)
+        if bus is not None and text:
+            bus(kind, text, team)
 
     def _fire(self, announce: bool = True) -> None:
         w, tank = self.world, self.current
@@ -511,6 +520,8 @@ class BattleScene(Scene):
                 v.hurt = 0.6
                 txt = ("SHIELDED - KILL THE DRONES" if v.guard else "SHIELD ABSORBED") if dmg == 0 else (f"DIRECT HIT -{dmg}" if direct else f"HIT -{dmg}")
                 self.floaters.append(FloatText(v.x, v.y + v.height + 6, txt, Palette.AMBER if dmg == 0 else Palette.DANGER))
+                if dmg > 0:
+                    self._event("hit", f"{'DIRECT HIT' if direct else 'HIT'} · {v.name} −{dmg}", v.team)
                 if self._fx_on():
                     self.shake.kick(2.6 if dmg else 1.0)
                 if v.hp <= 0:
@@ -572,6 +583,7 @@ class BattleScene(Scene):
         if self.t >= 1.6 and "banner" not in self.flags:
             self.flags.add("banner")
             self.banner = Banner("TARGET DESTROYED", d.name + " IS OUT", d.color, 2.0)
+            self._event("banner", "TARGET DESTROYED", d.team)
         if self.wiped and self.t >= 3.4 and not self.finished:
             self.finished = True
             self.app.push(RoundResultScene(self.app, self))
