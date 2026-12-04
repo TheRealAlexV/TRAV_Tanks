@@ -11,7 +11,7 @@
  *     names on air is worse than a pane that shows nothing. Demo is ?demo=1
  *     only.
  *   - Panes hide completely when their content is absent, so a scene can hold
- *     all five sources all stream for zero pixels.
+ *     all three sources and stream for zero pixels.
  *   - state.layout is read here: {force: true, panes: {hud: false, ...}}.
  */
 'use strict';

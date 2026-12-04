@@ -1,8 +1,10 @@
 /* tanktok · portrait panes (web/m)
  *
- * Five separate OBS browser sources, one skin. It reads as the same object as
- * the game: the palette is sampled from the live panel, and every figure is the
- * same mono the in-game HUD uses.
+ * Three OBS browser sources, one skin: hud (score and both rosters), rules (the
+ * one teaching line, which a notice preempts), shells (the picker, in the
+ * board's slot). It reads as the same object as the game: the palette is
+ * sampled from the live panel, and every figure is the same mono the in-game
+ * HUD uses.
  *
  * Three rules hold the set together:
  *   1. No panels, no scrims, no fills. Structure is alignment, hairline rules
@@ -140,7 +142,9 @@ body.on > .pane { visibility: visible; }
 }
 .rule > i {
   position: absolute;
-  inset: 0 auto 0 0;
+  /* Anchored right: the ink ends under the clock, so the rule empties from the
+     score side and the last thing left is the number that is running out. */
+  inset: 0 0 0 auto;
   width: 100%;
   background: var(--gold);
   transition: width .12s linear;
