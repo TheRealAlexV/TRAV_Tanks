@@ -11,7 +11,7 @@
  *     names on air is worse than a pane that shows nothing. Demo is ?demo=1
  *     only.
  *   - Panes hide completely when their content is absent, so a scene can hold
- *     all three sources and stream for zero pixels.
+ *     all five sources and stream for zero pixels.
  *   - state.layout is read here: {force: true, panes: {hud: false, ...}}.
  */
 'use strict';
@@ -182,10 +182,13 @@
       turn_seconds: 24,
       turn_total: 30,
       tanks: [{ team: 0, hp: 3, max_hp: 3 }, { team: 1, hp: 2, max_hp: 3 }],
-      shell_menu: {
+      /* A demo frame is live play unless the caller asks for the picker, so
+         ?demo=1 shows the panes and ?demo=1&open=1 shows the menu that takes
+         their place. */
+      shell_menu: params.get('open') === '1' ? {
         gifter: 'MARCUS', team: 0, seconds: 18, total: 20, page: 1,
         shells: SHELLS.map(([name, glyph, blurb]) => ({ name, glyph, blurb })),
-      },
+      } : null,
       notice: { text: '@MARCUS your Future Encounter is queued' },
       rules_ticker: params.get('open') !== '1',
     };

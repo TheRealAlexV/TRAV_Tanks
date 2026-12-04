@@ -7,59 +7,64 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* HUD — the board. One pane that carries the match state and the two rosters,
- * because they are the same object seen twice: the score is the two teams'
- * tallies and each roster sits under its own column.
+/* HUD — one line: round, score, whose turn, clock. 634 x 40 at (14, 483),
+ * directly under the 544 x 320 field.
  *
- * Reading order, top to bottom: round, score (A 6 — 3 B), whose turn, clock,
- * then the 2px rule draining left to right, then the eight players with the
- * credits they hold. The rule is the turn clock, and putting it under the
- * score line means one glance covers score and time: the digits sit at the
- * ends of the line the bar is draining.
+ * Forty pixels is one line of 40px figures and nothing else: the 2px rule is
+ * the line's underline and the pane's bottom edge, so there is no padding
+ * under it to give away. Ink budget: 30px cap (the tallest glyph at 40px),
+ * 2px rule, 8px of air above = 40. Everything on the line shares one baseline,
+ * so the small labels sit on the digits' feet instead of dragging the line box
+ * taller than the box.
  *
- * The game sits above at 540 x 304 and nothing here may cross it, so the board
- * is 634 x 232 at (14, 471) and the whole stack below the field is this pane
- * plus the rules line. See REVIEW notes for the band arithmetic.
- *
- * 720 sizes: --u is 27, so the score and the clock are 40 (cap ~30), the turn
- * name 28, the team letter in each column 28, labels 20, rows 34. The rail is
- * 41 and the roster 166, which leaves 7px of air in the 232 box. */
+ * 720 sizes: round, score and clock 40 (1.48em, cap 30); the turn name 27
+ * (1em); the phase and the team letters 20 (.74em). The score is the widest
+ * thing on the line and it is left of the turn, so a long name eats the air
+ * before it eats a figure. */
 .pane {
   --pc: #ffd15c;
   --u: clamp(27px, 4.26vw, 46px);
   display: grid;
-  align-content: start;
-  padding-top: .05em;
+  /* one column that is the box, not the line's max-content: without this the
+     grid widens to the longest name and the clock walks off the pane */
+  grid-template-columns: minmax(0, 1fr);
+  align-content: end;
+  padding: 0 .45em;
 }
 
 .rail {
   display: flex;
   align-items: baseline;
-  gap: .55em;
+  gap: .4em;
   white-space: nowrap;
+  line-height: .9;
   animation: rise .5s cubic-bezier(.2, .85, .2, 1) both;
 }
 
-.rnd { font-size: .78em; letter-spacing: .08em; color: var(--ink-2); }
+.rnd {
+  font-size: .74em;
+  font-weight: 700;
+  letter-spacing: .04em;
+  color: var(--ink-2);
+}
 
 .vbar {
   align-self: center;
   width: 1px;
-  height: .8em;
+  height: 1.1em;
   background: var(--ink-3);
   opacity: .55;
 }
 
-.sc { display: inline-flex; align-items: baseline; gap: .28em; }
-.sc b { font-size: .82em; font-weight: 700; letter-spacing: .06em; }
-.sc em { font-size: 1.5em; font-weight: 700; font-style: normal; line-height: 1; }
+.sc { display: inline-flex; align-items: baseline; gap: .16em; }
+.sc b { font-size: .74em; font-weight: 700; letter-spacing: .02em; }
+.sc em { font-size: 1.48em; font-weight: 700; font-style: normal; line-height: .9; }
 .sc i {
-  /* a hairline between the two scores; nudged up to sit on the middle of the
-     digits instead of the baseline, where a dash reads as a stray mark */
+  /* a hairline between the two scores, on the middle of the digits */
   position: relative;
-  top: -.58em;
-  width: .36em;
-  margin: 0 .14em;
+  top: -.62em;
+  width: .3em;
+  margin: 0 .1em;
   height: max(2px, .16vh);
   background: var(--ink-3);
 }
@@ -67,91 +72,28 @@
 .who {
   display: inline-flex;
   align-items: baseline;
-  gap: .45em;
+  gap: .35em;
   margin-left: auto;
   min-width: 0;
+  flex: 0 1 auto;
 }
 .nm {
-  font-size: 1.05em;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 1em;
   font-weight: 700;
-  line-height: 1;
+  line-height: .9;
   letter-spacing: -.012em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.clk { display: inline-flex; align-items: baseline; gap: .12em; color: var(--gold); }
-.clk .v { font-size: 1.5em; font-weight: 700; line-height: 1; }
+.clk { display: inline-flex; align-items: baseline; color: var(--gold); }
+.clk .v { font-size: 1.48em; font-weight: 700; line-height: .9; }
 
-/* ---- the roster, under the same rule ----------------------------------- */
-.rule { margin-top: .1em; animation: fade .9s .1s ease both; }
-
-.cols {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: min(5.5vw, 2.6em);
-  align-items: start;
-  margin-top: .15em;
-}
-.col { --tc: var(--a); }
-.col.b { --tc: var(--b); }
-
-.head {
-  display: flex;
-  align-items: baseline;
-  gap: .4em;
-  padding-bottom: .1em;
-}
-.head b { font-size: 1.05em; font-weight: 700; line-height: 1; color: var(--tc); }
-.head .count { margin-left: auto; display: inline-flex; align-items: baseline; gap: .35em; }
-.head .count b { font-size: .82em; color: var(--tc); }
-
-.hair {
-  height: var(--hair);
-  background: var(--tc);
-  opacity: .3;
-  margin-bottom: .2em;
-}
-
-.rows { display: grid; grid-auto-rows: 1.26em; }
-.row {
-  position: relative;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: baseline;
-  gap: .5em;
-  padding-left: .55em;
-}
-.row .nm {
-  font-size: 1em;
-  font-weight: 600;
-  line-height: 1.1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.row .cr { font-size: 1.05em; font-weight: 700; color: var(--tc); }
-/* Nothing to spend is a fact worth muting, not a colour. */
-.row .cr.zero { color: var(--ink-3); }
-
-/* The player on the clock: their name takes the team colour and a 2px tick
-   marks the row. A tick, not a highlight — nothing gets a fill. */
-.row.on .nm { color: var(--tc); }
-.row.on::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: .3em;
-  bottom: .3em;
-  width: var(--rule);
-  background: var(--tc);
-}
-
-/* Staggered entrance, first paint only; later frames arrive without moving. */
-body.first .row {
-  animation: rise .45s cubic-bezier(.2, .85, .2, 1) both;
-  animation-delay: calc(var(--i) * 35ms);
-}
+/* The 2px rule is the last row of the pane, so it doubles as the seam with the
+   roster below it. It drains left to right: the ink ends under the clock. */
+.rule { height: var(--rule); animation: fade .9s .1s ease both; }
 </style>
 </head>
 <body data-pane="hud">
@@ -173,24 +115,6 @@ body.first .row {
     <span class="clk" id="clk"><span class="fig v" id="sec">24</span></span>
   </div>
   <div class="rule" id="clockRule"><i id="fill"></i></div>
-  <div class="cols" id="cols">
-    <section class="col a" data-team="0">
-      <div class="head">
-        <b class="ta">A</b>
-        <span class="count"><b class="fig" data-count>0</b><span class="micro">SEATED</span></span>
-      </div>
-      <div class="hair"></div>
-      <div class="rows" data-rows></div>
-    </section>
-    <section class="col b" data-team="1">
-      <div class="head">
-        <b class="tb">B</b>
-        <span class="count"><b class="fig" data-count>0</b><span class="micro">SEATED</span></span>
-      </div>
-      <div class="hair"></div>
-      <div class="rows" data-rows></div>
-    </section>
-  </div>
 </div>
 <script src="/m/mstate.js"></script>
 <script>
@@ -199,7 +123,6 @@ body.first .row {
   const $ = (id) => document.getElementById(id);
   const rnd = $('rnd'), vbar = $('vbar'), who = $('who'), nm = $('nm'), ph = $('ph');
   const clk = $('clk'), sec = $('sec'), fill = $('fill'), rule = $('clockRule');
-  const cols = [...document.querySelectorAll('.col')];
 
   function setClock(m) {
     const s = T.secsLeft(m);
@@ -216,50 +139,10 @@ body.first .row {
     rule.classList.toggle('low', s <= 5);
   }
 
-  /* Eight seated is the budget: four a side, four rows of 34px. A ninth viewer
-     is not dropped from the match, only from this pane - the count in the
-     team's head keeps saying the true number, so a full team never looks like
-     a short one. */
-  const MAX = 4;
-  let sig = '';
-  let firstDone = false;
-
-  function row(p, i) {
-    const up = p.up ? ' on' : '';
-    return '<div class="row' + up + '" style="--i:' + i + '">'
-      + '<span class="nm">' + T.esc(p.name) + '</span>'
-      + '<span class="cr fig' + (p.credits ? '' : ' zero') + '">' + p.credits + '</span>'
-      + '</div>';
-  }
-
-  function renderRoster(m) {
-    const teams = (m && m.teams) || [[], []];
-    const next = teams.map((t) => t.map((p) => p.name + p.credits + (p.up ? 1 : 0)).join(','))
-      .join('|');
-    if (next === sig) return;
-    sig = next;
-
-    if (!firstDone) {
-      firstDone = true;
-      document.body.classList.add('first');
-      setTimeout(() => document.body.classList.remove('first'), 1100);
-    }
-
-    cols.forEach((col, t) => {
-      const list = teams[t] || [];
-      col.querySelector('[data-count]').textContent = String(list.length);
-      col.querySelector('[data-rows]').innerHTML = list.slice(0, MAX)
-        .map((p, i) => row(p, i)).join('');
-      /* An empty team is not a column with a head and nothing under it. */
-      col.style.display = list.length ? '' : 'none';
-    });
-  }
-
   T.boot('hud', {
-    /* A picker takes this pane's slot for the twenty seconds it is open (the
-       two are the same 634 x 212 block and neither has a fill, so drawing both
-       would interleave two paragraphs of white text). The score steps aside
-       with the roster rather than being covered. */
+    /* A picker takes the board's slot for the twenty seconds it is open; the
+       two are the same block and neither has a fill, so drawing both would
+       interleave two paragraphs of white text. */
     has: (m) => !!(m && !m.shellMenu && (m.round > 0 || m.current
       || m.clock.seconds != null || (m.teams && (m.teams[0].length || m.teams[1].length)))),
     render(m) {
@@ -296,7 +179,6 @@ body.first .row {
       }
 
       setClock(m);
-      renderRoster(m);
     },
     tick: setClock,
   });

@@ -7,35 +7,27 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* RULES — the one line under the board, and the only place a viewer is taught
- * anything or told anything.
+/* RULES — one line, one rule at a time.
  *
- * Two things want this line and only one can have it, so the notice wins:
- * a notice is addressed to one person and is gone in twenty seconds, while the
- * ticker is a loop that can wait. Kicker + fact, seven seconds each, numbered
- * 01..10 so a viewer who catches "03 · YOUR TURN · 30 seconds" can ask for
- * rule 03 in chat. The dwell is the same 2px draining rule the HUD uses for
- * the turn clock: time is the only thing allowed a line, and when a notice
- * takes the line there is no dwell to show, so the rule goes with it.
+ * Kicker + fact, seven seconds each, numbered 01..10 so a viewer who catches
+ * "03 · YOUR TURN · 30 seconds" can ask for rule 03 in chat. The dwell is the
+ * same 2px draining rule the HUD uses for the turn clock: time is the only
+ * thing allowed a line.
  *
  * There is no second, longer presentation. A scrolling page was built and
  * dropped: it needed 300px of height to be readable, and two volumes of the
- * same text means two places to drift.
+ * same text means two places to drift. One line, ten rules, seven seconds
+ * each: the whole set cycles in 70 seconds.
  *
- * 720 box: 634 x 44 at (14, 707), the last row in the band. --u is 27, the
- * fact is 31 (1.15em) and the kicker, rule number and notice text are 27/20.
- * The line, its padding and the 2px rule come to 41 of the 44. */
+ * 720 box: 634 x 44 at (14, 667), between the roster and the notice. --u is
+ * 27, the fact is 27 regular (body copy, not a headline), the kicker is 20
+ * bold and the rule number 20. Line 27 + padding 8 + the 2px dwell rule = 37
+ * of the 44; the remaining 7 is air, so a regular-weight sentence never looks
+ * crowded against the rule that times it. */
 .pane {
   --pc: #ff526c;
   --u: clamp(27px, 4.26vw, 46px);
 }
-
-/* hidden must beat the flex display of either presentation */
-[hidden] { display: none !important; }
-
-/* Both presentations share one cell, so the box never changes height. */
-.slot { display: grid; }
-.slot > * { grid-area: 1 / 1; }
 
 .tk {
   display: flex;
@@ -45,7 +37,7 @@
   white-space: nowrap;
   min-width: 0;
 }
-.tk .n { font-size: .74em; color: var(--ink-2); letter-spacing: .06em; }
+.tk .n { font-size: .74em; font-weight: 700; color: var(--ink-2); letter-spacing: .06em; }
 .tk .vbar {
   align-self: center;
   flex: 0 0 auto;
@@ -54,10 +46,10 @@
   background: var(--ink-3);
   opacity: .55;
 }
-.tk .kick { flex: 0 0 auto; }
+.tk .kick { flex: 0 0 auto; font-weight: 700; }
 .tk .fact {
-  font-size: 1.15em;
-  font-weight: 700;
+  font-size: 1em;
+  font-weight: 400;
   line-height: 1;
   letter-spacing: -.014em;
   overflow: hidden;
@@ -68,76 +60,40 @@
 .tk.swap .fact, .tk.swap .kick, .tk.swap .n { opacity: 0; }
 .tk .fact, .tk .kick, .tk .n { transition: opacity .32s ease; }
 
-/* ---- the notice, when there is one -------------------------------------- */
-.nt {
-  display: flex;
-  align-items: center;
-  gap: .6em;
-  animation: rise .38s cubic-bezier(.2, .85, .2, 1) both;
-}
-.nt .mark {
-  flex: 0 0 auto;
-  width: max(2px, .26vh);
-  height: 1.5em;
-  background: var(--ink-2);
-  opacity: .6;
-}
-.nt .txt {
-  font-size: 1em;
-  font-weight: 600;
-  line-height: 1.22;
-  letter-spacing: -.006em;
-  color: var(--ink-2);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
-}
-.nt .txt b { font-weight: 700; color: var(--ink); }
-.nt .txt b.ta { color: var(--a-pale); }
-.nt .txt b.tb { color: var(--b-pale); }
-
-.rule { margin-top: .1em; }
+.rule { margin-top: .2em; }
 .rule > i { transition: width 7s linear; }
 </style>
 </head>
 <body data-pane="rules">
 <div class="pane">
-  <div class="slot">
-    <div class="tk" id="tk">
-      <span class="n fig" id="tn">03</span>
-      <span class="vbar"></span>
-      <span class="micro kick" id="tkick">YOUR TURN</span>
-      <span class="fact" id="tfact">30 seconds</span>
-    </div>
-    <div class="nt" id="nt" hidden>
-      <span class="mark" id="nmark"></span>
-      <span class="txt" id="ntxt"></span>
-    </div>
+  <div class="tk" id="tk">
+    <span class="n fig" id="tn">03</span>
+    <span class="vbar"></span>
+    <span class="micro kick" id="tkick">YOUR TURN</span>
+    <span class="fact" id="tfact">30 seconds</span>
   </div>
-  <div class="rule" id="dwell"><i id="fill"></i></div>
+  <div class="rule" id="dwell"><i id="dwellFill"></i></div>
 </div>
 <script src="/m/rules-data.js"></script>
 <script src="/m/mstate.js"></script>
 <script>
 (() => {
   const T = window.TankTok;
+  const RULES = window.TANKTOK_RULES || [];
   const $ = (id) => document.getElementById(id);
-  const items = (window.TANKTOK_RULES || []).map((r, i) => ({
-    n: String(i + 1).padStart(2, '0'), head: r.head, fact: r.fact,
-  }));
   const tk = $('tk'), tn = $('tn'), tkick = $('tkick'), tfact = $('tfact');
-  const nt = $('nt'), nmark = $('nmark'), ntxt = $('ntxt');
-  const dwell = $('dwell'), fill = $('fill');
+  const fill = $('dwellFill');
 
-  const params = new URLSearchParams(location.search);
-  const NO_NOTICE = params.get('notice') === '0';
-  const DWELL = 7000, HOLD = 20000;
+  const DWELL = 7000;                       /* one rule per seven seconds */
+  const items = RULES.map((r, i) => ({ ...r, n: T.pad2(i + 1) }));
 
-  /* ?r=3 starts on rule 03, so a still of one rule is easy to take. */
-  const startAt = Math.max(1, Number(params.get('r')) || 1) - 1;
-  let idx = Math.min(startAt, Math.max(0, items.length - 1)), timer = null, running = false;
-  let nkey = '', nexpiry = 0, nshown = '';
+  /* Start on rule 03 (?r=3) unless the operator asks for another: "your turn,
+     30 seconds" is the line that answers the question chat asks most. */
+  let idx = Math.max(0, Math.min(items.length - 1,
+    (Number(T.params.get('r')) || 3) - 1));
+  let timer = 0;
+  let running = false;   /* state frames arrive every second; the cycle does not
+                            restart on them, or the dwell would jitter forever */
 
   function words(r) {
     tn.textContent = r.n;
@@ -146,8 +102,8 @@
   }
 
   function restartDwell() {
-    /* Refill at full width with no transition, then drain: the tick commits the
-       100% width before the 7s drain is armed. */
+    /* Refill at full width with no transition, then drain: the two frames let
+       the browser commit the 100% width before the 7s drain is armed. */
     fill.style.transition = 'none';
     fill.style.width = '100%';
     setTimeout(() => {
@@ -156,100 +112,34 @@
     }, 30);
   }
 
-  function cycle(first) {
+  function cycle() {
     restartDwell();
-    /* The first rule arrives without a swap: it is already the line's content
-       when the pane turns on, and a cross-fade from nothing reads as a flicker. */
-    if (first) {
-      words(items[idx]);
-    } else {
-      tk.classList.add('swap');
-      setTimeout(() => { words(items[idx]); tk.classList.remove('swap'); }, 320);
-    }
+    tk.classList.add('swap');
+    setTimeout(() => { words(items[idx]); tk.classList.remove('swap'); }, 320);
     timer = setTimeout(() => {
       idx = (idx + 1) % items.length;
       cycle();
     }, DWELL);
   }
 
-  /* A notice is {text} from the bridge. It holds for twenty seconds from the
-     moment this pane first sees that text; the same text re-sent by the bridge
-     does not extend it, and a new text re-arms it. */
-  function noticeText(m) {
-    if (NO_NOTICE) return '';
-    return String((m && m.notice && m.notice.text) || '');
-  }
-  function noticeFresh(m) {
-    const text = noticeText(m);
-    if (!text) return false;
-    if (m.demo) return true;
-    if (text !== nkey) { nkey = text; nexpiry = Date.now() + HOLD; }
-    return Date.now() < nexpiry;
-  }
-
-  function teamOf(m, name) {
-    const want = name.replace(/^@/, '').toLowerCase();
-    for (let t = 0; t < 2; t++) {
-      if (((m.teams && m.teams[t]) || []).some((p) => p.name.toLowerCase() === want)) return t;
-    }
-    return -1;
-  }
-
-  function showNotice(m) {
-    const text = noticeText(m);
-    if (text === nshown) return;
-    nshown = text;
-
-    const lead = text.match(/^@\S+\s*/);
-    const head = lead ? lead[0].trim() : '';
-    const rest = lead ? text.slice(lead[0].length) : text;
-    const team = head ? teamOf(m, head) : -1;
-
-    ntxt.innerHTML = (head ? '<b class="' + (team === 1 ? 'tb' : team === 0 ? 'ta' : '')
-      + '">' + T.esc(head) + '</b> ' : '') + T.esc(rest);
-    nmark.style.background = team === 1 ? 'var(--b)' : team === 0 ? 'var(--a)' : 'var(--ink-2)';
-    nt.style.animation = 'none';
-    void nt.offsetWidth;
-    nt.style.animation = '';
-  }
-
-  function tickerAllowed(m) {
-    const r = (m && m.rules) || {};
-    return !(m && (m.rulesTicker === false || r.ticker === false));
-  }
-
-  /* One line, two claims. Whichever presentation is not showing is hidden, so
-     the pane paints exactly one of them and never both. */
-  function present(m) {
-    const notice = noticeFresh(m);
-    if (notice) {
-      if (timer) { clearTimeout(timer); timer = null; }
-      tk.hidden = true;
-      dwell.hidden = true;
-      nt.hidden = false;
-      showNotice(m);
-      return;
-    }
-    nt.hidden = true;
-    nshown = '';
-    if (!items.length || !tickerAllowed(m)) { tk.hidden = true; dwell.hidden = true; return; }
-    tk.hidden = false;
-    dwell.hidden = false;
-    if (!running) {
-      running = true;
-      cycle(true);
-    } else if (!timer) {
-      cycle(true);
-    }
-  }
-
   T.boot('rules', {
-    /* The ticker is the idle presentation, so it is what this line shows
-       unless a notice takes it. rules_ticker:false / rules.ticker:false mutes
-       the ticker, and a notice still gets through; layout.panes switches the
-       whole pane off. */
-    has: (m) => noticeFresh(m) || (items.length > 0 && tickerAllowed(m)),
-    render: present,
+    /* The ticker is the idle presentation, so it is what this source shows
+       unless something says otherwise: the operator adds the source when they
+       want rules on screen, and a source that painted nothing until the bridge
+       sent a flag would be dead air. rules_ticker:false / rules.ticker:false
+       mutes it; layout.panes switches the whole pane off. */
+    has: (m) => {
+      if (m && m.shellMenu) return false;
+      const r = (m && m.rules) || {};
+      if (m && (m.rulesTicker === false || r.ticker === false)) return false;
+      return items.length > 0;
+    },
+    render() {
+      if (running) return;
+      running = true;
+      words(items[idx]);
+      cycle();
+    },
   });
 })();
 </script>

@@ -24,19 +24,20 @@
  * and still has no fill. A 2px rule under the header is the menu clock, same
  * as the turn clock in the HUD.
  *
- * 720 box: 634 x 212 at (14, 471) - the board's own slot. The board hides
- * while a menu is open (both pages read shell_menu), so the two never interleave
- * white text, and the picker starts 4px under the field: it covers no game at
- * all. Five rows of 34 carry a 27px name and a 20px number; the head is a 27px
- * gifter and the same 2px menu clock. */
+ * 720 box: 634 x 184 at (14, 483) - the hud and players block, exactly. Those
+ * two hide while a menu is open (both pages read shell_menu), so the picker and
+ * the roster never interleave white text, the picker never touches the field
+ * (it starts where the field ends), and the rules line and the notice stay
+ * running underneath it. Five rows of 28.8 carry a 27px name and a 20px number;
+ * the head is a 20px bold gifter and the same 2px menu clock. */
 .pane {
   --pc: #ff965a;
   --u: clamp(27px, 4.26vw, 46px);
   display: grid;
-  grid-template-rows: auto auto 1fr;
-  gap: .2em;
-  padding-top: .2em;
-  padding-bottom: .15em;
+  grid-template-rows: 22px auto 1fr;
+  gap: .12em;
+  padding-top: .12em;
+  padding-bottom: .12em;
   --lat: rgba(250, 225, 213, .17);
 }
 
@@ -47,7 +48,7 @@
   animation: rise .45s cubic-bezier(.2, .85, .2, 1) both;
 }
 .gifter {
-  font-size: 1em;
+  font-size: .74em;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -.01em;
@@ -55,8 +56,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.loads { flex: 0 0 auto; }
-.loads b { font-size: 1.3em; }
+.loads { flex: 0 0 auto; font-size: .74em; }
+.loads b { font-size: 1em; font-weight: 700; }
 .clk {
   margin-left: auto;
   display: inline-flex;
@@ -64,7 +65,7 @@
   gap: .12em;
   color: var(--gold);
 }
-.clk .v { font-size: 1.15em; font-weight: 700; line-height: 1; }
+.clk .v { font-size: .74em; font-weight: 700; line-height: 1; }
 
 .grid {
   display: grid;
