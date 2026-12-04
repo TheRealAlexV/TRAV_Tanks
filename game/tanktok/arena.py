@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import random
 import tempfile
+import time
 from pathlib import Path
 
 from tanks.app import Application
@@ -47,7 +48,27 @@ class Arena:
         # Set by the server's pause/resume; lives here so every ``state()`` carries it,
         # whoever asks (S: a paused match must not look live to the bridge).
         self.paused = False
+        self._portrait = False               # portrait render mode: no in-canvas chrome
         self._pending: dict = {}
+        # Discrete happenings for the overlay panes: id increments per occurrence,
+        # never per kind or per turn. The server pops one per published frame.
+        self._events: list[dict] = []
+        self._event_seq = 0
+        self._shell_slots: dict[int, tuple[str, int]] = {}
+        self.app.event_bus = self.event
+
+    @property
+    def portrait(self) -> bool:
+        return self._portrait
+
+    @portrait.setter
+    def portrait(self, value: bool) -> None:
+        """Portrait render mode. Applies to the live session's next BattleScene build
+        (the next round or a restart): the field takes the header/HUD rows, so the
+        battlefield itself is rebuilt that size rather than resized mid-match."""
+        self._portrait = bool(value)
+        if self.session is not None:
+            self.session.portrait = self._portrait
 
     # -- lifecycle -----------------------------------------------------------
     @property
@@ -80,7 +101,7 @@ class Arena:
         cols, rows = self.app.term.size()
         if (cols, rows) != (self.app.screen.cols, self.app.screen.rows):
             self.app.screen.resize(cols, rows)
-        cfg = modes.ArenaConfig(self.app, self.net, seed)
+        cfg = modes.ArenaConfig(self.app, self.net, seed, portrait=self._portrait)
         self.session = modes.BUILDERS[mode](cfg)
         self.battle = self.app.stack[-1]
         return self
@@ -98,6 +119,27 @@ class Arena:
 
     def finished(self) -> bool:
         return bool(self.session and self.session.over)
+
+    # -- event stream --------------------------------------------------------
+    def event(self, kind: str, text: str, team: int | None = None) -> dict:
+        """Record one happening. ``id`` grows by one per occurrence, across rounds."""
+        self._event_seq += 1
+        item = {"kind": kind, "text": text, "team": team,
+                "id": self._event_seq, "ms": int(time.time() * 1000)}
+        self._events.append(item)
+        del self._events[:-200]               # a pane that never connects cannot grow this
+        return item
+
+    def take_event(self) -> dict | None:
+        return self._events.pop(0) if self._events else None
+
+    def note_shell_slot(self, index: int, key: str, n: int) -> None:
+        """Remember the numbered slot a menu shell was loaded from (1-based)."""
+        self._shell_slots[index] = (key, max(1, int(n)))
+
+    def shell_slot(self, index: int, key: str) -> int:
+        got = self._shell_slots.get(index)
+        return got[1] if got and got[0] == key else 1
 
     # -- the net seam --------------------------------------------------------
     def _auto_round(self) -> None:
@@ -179,13 +221,12 @@ class Arena:
             phase = battle.phase.name
         else:
             phase = "RESULT" if session.over else "INTERLUDE"
-        return {
+        out = {
             "mode": session.config.mode,
             "phase": phase,
             "turn": battle.current.index,
             "round": session.round_no,
             "wins": list(session.wins),
-            "wind": world.wind,
             "finished": session.over,
             "paused": bool(self.paused),
             "likesToNextSpecial": 0,          # a controller-layer counter; not in the base game
@@ -202,6 +243,16 @@ class Arena:
                 for t in world.tanks
             ],
         }
+        if world is not None:
+            # Signed whole units, the value the physics integrates (world.wind is
+            # rounded to 0.1 by the game). Omitted between rounds, when no wind is live.
+            out["wind"] = int(round(world.wind))
+            out["map"] = world.mapdef.name
+            if isinstance(top, BattleScene):
+                tank = battle.current
+                out["selected_shell"] = {"n": self.shell_slot(tank.index, tank.ammo.key),
+                                         "name": tank.ammo.name}
+        return out
 
     def winner(self) -> int:
         return self.session.champion

@@ -598,6 +598,7 @@ export function createBridge(config = {}) {
         id: String(r.user_id),
         team: r.team === 'A' ? 0 : 1,
         credits: ledger.balance(r.user_id, state.ffa ? 'likes' : 'coins'),
+        coins: ledger.balance(r.user_id, 'coins'),
         follower,
         bot,
         up: currentController != null && String(r.user_id) === String(currentController),

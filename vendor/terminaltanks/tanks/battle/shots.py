@@ -301,7 +301,7 @@ class BlessingFX:
     def _c(v: int, lo: int, hi: int) -> int:
         return (lo + hi) // 2 if lo > hi else max(lo, min(hi, v))
 
-    def draw(self, screen: "Screen", L: "Layout", cell_of: Callable) -> None:
+    def draw(self, screen: "Screen", L: "Layout", cell_of: Callable, labels: bool = True) -> None:
         t, full = self.t, self.full
         ry = max(3, min(L.frows // 2 - 1, 12))
         rx = max(6, min(ry * 2 + 2, L.fcols // 2 - 3))
@@ -317,6 +317,8 @@ class BlessingFX:
                 screen.put(x, y, ch, col)
 
         def text(x: int, y: int, s: str, col: RGB) -> None:
+            if not labels:                                      # portrait: no glyphs from the text table
+                return
             for j, ch in enumerate(s):
                 put(x + j, y, ch, col)
 
@@ -338,10 +340,11 @@ class BlessingFX:
 
         # I - the clock: two turning rings, 12 numerals (4 on small screens), sweeping hands
         for ri, (f, col, ch, dr) in enumerate(((1.0, G, "·", 1), (0.86, V, "•", -1), (0.62, G, "·", 1), (0.3, P, "◦", -1))):
+            ch = ch if labels or ch != "◦" else "○"            # ○ is a drawn circle; ◦ would take the text path
             n = int(clamp(math.tau * rx * f * 0.9, 24, 140))
             for j in range(n):
                 a = j * math.tau / n + dr * t * (0.35 + 0.2 * ri)
-                mark = "✧" if j % 10 == 0 else ch
+                mark = ("✧" if labels else "◆") if j % 10 == 0 else ch
                 put(cx + int(round(math.sin(a) * rx * f * k)), cy - int(round(math.cos(a) * ry * f * k)), mark,
                     shade(col, 0.55 + 0.45 * math.sin(t * 5 + j * 0.7) ** 2) if mark == ch else W)
         for i, rn in enumerate(self.ROMAN):

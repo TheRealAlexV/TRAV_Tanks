@@ -310,7 +310,8 @@ class Application:
             ny = (lay.fy + 1) if lay is not None and hasattr(lay, "fy") else 1
             if getattr(self.stack[-1], "coach", False):                # tutorial coach box open: the card sits under it
                 ny += getattr(self.stack[-1], "coach_h", 0) + 1
-            self.now_playing.draw(screen, dt, getattr(self.audio, "spec", ""), self.time, ny)
+            if getattr(self.stack[-1], "show_now_playing", True):
+                self.now_playing.draw(screen, dt, getattr(self.audio, "spec", ""), self.time, ny)
         tr = self.transition
         if tr:
             p = tr.progress

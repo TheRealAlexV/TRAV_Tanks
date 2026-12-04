@@ -228,10 +228,11 @@ class Server:
         # Sticky state, not a heartbeat: only a match end/restart or an operator
         # reset clears it, so silence never blanks a live overlay.
         self.overlay: dict = {}
+        self._notice_seen: tuple | None = None
         # Layout: which portrait panes the operator shows.  Always on the 0x03
         # frame (additive key) so a pane reads it from the same frame it already
         # parses; operator-only to change, defaults to everything visible.
-        self.layout: dict = {"force": False,
+        self.layout: dict = {"force": False, "portrait": False,
                              "panes": {pane: True for pane in LAYOUT_PANES}}
         self._refused_at: dict[str, float] = {}
         self._refusal_log: dict[tuple, dict] = {}
@@ -703,6 +704,7 @@ class Server:
     def layout_payload(self) -> dict:
         """A copy of the layout block: a frame never hands out live state."""
         return {"force": self.layout["force"],
+                "portrait": bool(self.layout["portrait"]),
                 "panes": dict(self.layout["panes"])}
 
     def state_payload(self, now: float | None = None) -> dict:
@@ -710,6 +712,20 @@ class Server:
         state = self.arena.state()
         if self.overlay:
             state.update(self.overlay)
+        # Wallet balance travels beside credits. The bridge owns the coin ledger, so
+        # its value wins; a frame from an older bridge falls back to credits, which
+        # ARE the coin balance outside FFA (currency "likes" there, so 0 otherwise).
+        viewers = state.get("viewers")
+        if isinstance(viewers, list):
+            cleaned = []
+            for viewer in viewers:
+                if not isinstance(viewer, dict):
+                    continue
+                viewer = dict(viewer)          # never mutate the bridge's live payload
+                if "coins" not in viewer:
+                    viewer["coins"] = int(viewer.get("credits") or 0) if state.get("currency") != "likes" else 0
+                cleaned.append(viewer)
+            state["viewers"] = cleaned
         # Server-owned keys win over the overlay: a bridge must not be able to
         # forge the pause flag or claim a bot seat it does not hold.
         state["paused"] = bool(self.paused)
@@ -721,6 +737,16 @@ class Server:
         # present while a takeover is active, so the base frame shape is stable.
         if self.takeover is not None:
             state["takeover"] = self.takeover
+        # A notice already on the frame becomes one event, exactly once per text:
+        # panes show each id once and rank kinds themselves, so this is not sequenced.
+        notice = state.get("notice")
+        if isinstance(notice, dict) and notice.get("text"):
+            key = (notice.get("for"), notice.get("text"))
+            if key != self._notice_seen:
+                self._notice_seen = key
+                self.arena.event("notice", str(notice["text"]))
+        elif notice is None:
+            self._notice_seen = None
         return state
 
     def advance(self, seconds: float) -> float:
@@ -747,12 +773,19 @@ class Server:
             return
         text = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
         if text != self._last_state_json or now - self._last_state_at >= STATE_INTERVAL:
-            self._last_state_json = text
+            self._last_state_json = text      # the event-less shape: an event is a one-off
+            ready = [c for c in self.clients if c.ready and c.ws]
+            if ready:
+                item = self.arena.take_event()
+                if item is not None:
+                    # One happening per frame, in id order. Panes dedupe by id and rank
+                    # kinds themselves; the server never sequences or merges them.
+                    state["event"] = item
+                    text = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
             self._last_state_at = now
             msg = bytes((protocol.STATE,)) + text.encode("utf-8")
-            for client in list(self.clients):
-                if client.ready and client.ws:
-                    self._send_binary(client, msg)
+            for client in ready:
+                self._send_binary(client, msg)
 
     # -- socket plumbing --------------------------------------------------
     def _accept(self, listener: socket.socket) -> None:
@@ -1318,8 +1351,16 @@ class Server:
         if not isinstance(force, bool):
             return {"ok": False, "reason": "bad-args", "cmd": "layout",
                     "layout": self.layout_payload()}
+        portrait = command.get("portrait", self.layout["portrait"])
+        if not isinstance(portrait, bool):
+            return {"ok": False, "reason": "bad-args", "cmd": "layout",
+                    "layout": self.layout_payload()}
         self.layout["force"] = force
+        self.layout["portrait"] = portrait
         self.layout["panes"].update(updates)
+        # The canvas is drawn server-side: set it here so the game page drops its own
+        # chrome when the pane set owns it. Takes effect at the next round/restart.
+        self.arena.portrait = portrait
         self._push_state(self.clock)          # panes see it without waiting a tick
         return {"ok": True, "cmd": "layout", "layout": self.layout_payload()}
 
@@ -1416,6 +1457,15 @@ class Server:
                 key = str(command["key"])
             except (KeyError, TypeError, ValueError):
                 return {"ok": False, "key": None, "previous": None, "name": None, "reason": "bad-args"}
+            # The numbered slot is the open Shell Menu's own page position; without
+            # a menu (operator load) the player's saved loadout has a single slot.
+            n = 1
+            menu = self.overlay.get("shell_menu") if isinstance(self.overlay, dict) else None
+            for item in (menu or {}).get("shells") or []:
+                if isinstance(item, dict) and item.get("key") == key:
+                    n = int(item.get("n") or 1)
+                    break
+            self.arena.note_shell_slot(index, key, n)
             return effects.load_shell(self.arena, index, key)
         elif effect_kind == "special":
             return effects.special_round(self.arena, self.rng)

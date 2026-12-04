@@ -9,13 +9,18 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
                  Exactly the payload ``ControlIO.present()`` handed over; a
                  delta is never empty.
     0x03  STATE  UTF-8 JSON, the dict from PLAN 5.10:
-                 {mode, phase, turn, round, wins, wind, finished,
-                  likesToNextSpecial, tanks:[{index, team, hp, max_hp,
-                  alive, ammo, charge}],
-                  layout:{force, panes:{hud, players, notice, shells, rules}}}
-                 ``layout`` is always present, touched or not: panes read it from
-                 the frame they already parse.
-                 Sent at 4 Hz and whenever the dict changes.
+                 {mode, phase, turn, round, wins, wind, map,
+                  selected_shell:{n, name},
+                  finished, likesToNextSpecial, tanks:[{index, team, hp,
+                  max_hp, alive, ammo, charge}],
+                  viewers:[{..., credits, coins}],
+                  event:{kind, text, team, id, ms},
+                  layout:{force, portrait, panes:{hud, players, notice, shells, rules}}}
+                 ``wind`` is a signed integer and is omitted between rounds;
+                 ``event`` is one happening at a time and is omitted when there is
+                 none. ``layout`` is always present, touched or not: panes read it
+                 from the frame they already parse. Sent at 4 Hz and whenever the
+                 dict changes.
 
 Cell record, little endian, ``struct <HHI6B``, 14 bytes::
 
@@ -34,6 +39,8 @@ Client -> server, **text** WebSocket frames, one JSON object each:
 
     Operator-only: ``{"t":"layout","force":true,"panes":{"hud":false}}`` merges
     the named panes (unknown ids ignored) and answers with the resulting block.
+    ``{"t":"layout","portrait":true}`` switches the game canvas to the portrait
+    render mode (no in-canvas chrome; the field keeps the header/HUD rows).
 
 ``i`` is the tank index from the state message, not the team.
 

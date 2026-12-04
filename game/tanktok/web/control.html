@@ -166,6 +166,7 @@
         <span class="eyebrow">layout <span class="hint">(portrait panes)</span></span>
         <div class="row">
           <button type="button" id="layout-force" class="tog" aria-pressed="false">○ show all panes</button>
+          <button type="button" id="layout-portrait" class="tog" aria-pressed="false">○ portrait game</button>
         </div>
         <div class="row" id="layout-panes">
           <button type="button" class="tog" data-pane="hud" aria-pressed="true">● hud</button>
@@ -229,7 +230,8 @@
   var state = { role: "viewer", paused: false, takeover: null, ffa: false,
                 // Mirrors the server defaults until the first 0x03 arrives; the
                 // frame then overwrites it, so the panel can never drift.
-                layout: { force: false, panes: { hud: true, players: true,
+                layout: { force: false, portrait: false,
+                          panes: { hud: true, players: true,
                           notice: true, shells: true, rules: true } } };
 
   function stamp() {
@@ -432,6 +434,10 @@
     var master = $("layout-force");
     master.setAttribute("aria-pressed", force ? "true" : "false");
     master.textContent = (force ? "● " : "○ ") + "show all panes";
+    var portrait = !!l.portrait;
+    var pg = $("layout-portrait");
+    pg.setAttribute("aria-pressed", portrait ? "true" : "false");
+    pg.textContent = (portrait ? "● " : "○ ") + "portrait game";
     Array.prototype.forEach.call(
       document.querySelectorAll("#layout-panes button[data-pane]"),
       function (btn) {
@@ -450,12 +456,15 @@
     if (!layout || typeof layout !== "object") { return; }
     var panes = state.layout.panes;
     if (layout.panes && typeof layout.panes === "object") { panes = layout.panes; }
-    state.layout = { force: !!layout.force, panes: panes };
+    state.layout = { force: !!layout.force, portrait: !!layout.portrait, panes: panes };
     paintLayout();
   }
 
   $("layout-force").addEventListener("click", function () {
     cmd("layout", { force: !state.layout.force }, "layout");
+  });
+  $("layout-portrait").addEventListener("click", function () {
+    cmd("layout", { portrait: !state.layout.portrait }, "layout portrait");
   });
   Array.prototype.forEach.call(
     document.querySelectorAll("#layout-panes button[data-pane]"),

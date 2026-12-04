@@ -36,6 +36,11 @@ class BattleScene(Scene):
     def music(self):
         return (self.session.song(), "battle")
 
+    @property
+    def show_now_playing(self) -> bool:
+        """The track card is text on the canvas; portrait keeps the field pure art."""
+        return not getattr(self.session, "portrait", False)
+
     def __init__(self, app, session: MatchSession) -> None:
         super().__init__(app)
         try:
@@ -97,15 +102,22 @@ class BattleScene(Scene):
         warn = note.startswith("FINAL")
         self.banner = Banner(self.session.banner_title(), f"{note}   ·   {sub}" if note else sub,
                              Palette.DANGER if warn else Palette.PRIMARY, self.INTRO_TIME * (1.4 if warn else 1.0))
+        self._event("intro", f"{self.banner.text} · {m.name}")
 
     def _layout(self) -> Layout:
         s = self.app.screen
+        # Portrait render mode (session.portrait): no in-canvas chrome, so the field
+        # keeps the header and HUD rows instead of reserving them. Landscape reserves
+        # the same two bands as before, byte for byte.
+        portrait = getattr(self.session, "portrait", False)
+        chrome = 0 if portrait else HUD_TOP_ROWS + HUD_BOTTOM_ROWS
         fc = min(s.cols, MAX_FIELD_COLS)
-        fr = max(8, min(s.rows - HUD_TOP_ROWS - HUD_BOTTOM_ROWS, MAX_FIELD_ROWS))
+        fr = max(8, min(s.rows - chrome, MAX_FIELD_ROWS))
         if self.session.config.world_size:                  # LAN: both machines draw the same fixed-size battlefield
             fc, fr = self.session.config.world_size[0], self.session.config.world_size[1] // 2
-        top = max(0, (s.rows - (fr + HUD_TOP_ROWS + HUD_BOTTOM_ROWS)) // 2)
-        return Layout(s.cols, s.rows, (s.cols - fc) // 2, top + HUD_TOP_ROWS, fc, fr, top)
+        top = max(0, (s.rows - (fr + chrome)) // 2)
+        lead = 0 if portrait else HUD_TOP_ROWS
+        return Layout(s.cols, s.rows, (s.cols - fc) // 2, top + lead, fc, fr, top)
 
     def _build(self) -> None:
         self.layout = L = self._layout()
@@ -194,6 +206,7 @@ class BattleScene(Scene):
         self.guide_key = None
         if not volley and self._turn_start(tank):
             self.banner = Banner("UFO CHARGING", "", tank.color, 0.8)
+            self._event("banner", "UFO CHARGING", tank.team)
             self._end_turn()
             return
         if not volley:
@@ -201,6 +214,7 @@ class BattleScene(Scene):
         ready = self.session.config.special and tank.charge >= self.session.config.special_wait
         self.banner = Banner(self._turn_text(self.turn), "SPECIAL READY - FIRE FOR 3 DAMAGE!" if ready else self._wind_text(), tank.color,
                              0.9 if volley else 1.3)
+        self._event("banner", self.banner.text, tank.team)
         ctl = self._control(tank)
         if not volley:
             if not hasattr(self, "_audio_prepped"):
@@ -281,6 +295,12 @@ class BattleScene(Scene):
 
     def _fx_on(self) -> bool:
         return self.app.settings.effects
+
+    def _event(self, kind: str, text: str, team: int | None = None) -> None:
+        """One pane-facing happening. The arena numbers it; this scene just reports."""
+        bus = getattr(self.app, "event_bus", None)
+        if bus is not None and text:
+            bus(kind, text, team)
 
     def _fire(self, announce: bool = True) -> None:
         w, tank = self.world, self.current
@@ -500,6 +520,8 @@ class BattleScene(Scene):
                 v.hurt = 0.6
                 txt = ("SHIELDED - KILL THE DRONES" if v.guard else "SHIELD ABSORBED") if dmg == 0 else (f"DIRECT HIT -{dmg}" if direct else f"HIT -{dmg}")
                 self.floaters.append(FloatText(v.x, v.y + v.height + 6, txt, Palette.AMBER if dmg == 0 else Palette.DANGER))
+                if dmg > 0:
+                    self._event("hit", f"{'DIRECT HIT' if direct else 'HIT'} · {v.name} −{dmg}", v.team)
                 if self._fx_on():
                     self.shake.kick(2.6 if dmg else 1.0)
                 if v.hp <= 0:
@@ -561,6 +583,7 @@ class BattleScene(Scene):
         if self.t >= 1.6 and "banner" not in self.flags:
             self.flags.add("banner")
             self.banner = Banner("TARGET DESTROYED", d.name + " IS OUT", d.color, 2.0)
+            self._event("banner", "TARGET DESTROYED", d.team)
         if self.wiped and self.t >= 3.4 and not self.finished:
             self.finished = True
             self.app.push(RoundResultScene(self.app, self))
@@ -795,14 +818,20 @@ class BattleScene(Scene):
         for e in w.explosions:
             e.draw(canvas)
         screen.blit(canvas, L.fx, L.fy, self.shake.offset(w.rng, self._fx_on()))
+        portrait = getattr(self.session, "portrait", False)
         for ox, oh in self._off:                                                  # off-screen marker: how far above the field it is
             cx = clamp(L.fx + int(ox), L.fx + 3, L.fx + L.fcols - 8)
             screen.put(cx, L.fy, "▲", Palette.WHITE)
-            screen.text(cx + 1, L.fy, f"{int(oh)}", Palette.WHITE)
+            if not portrait:                                                      # the distance is text; the arrow is art
+                screen.text(cx + 1, L.fy, f"{int(oh)}", Palette.WHITE)
         if self.flash > 0 and self._fx_on():
             screen.tint(L.fx, L.fy, L.fcols, L.frows, (255, 255, 255), self.flash * 0.45)
         if self.phase is Phase.BLESSING and self.bless is not None:
-            self.bless.draw(screen, L, self._cell_of)
+            self.bless.draw(screen, L, self._cell_of, labels=not portrait)
+        if portrait:
+            # Portrait render mode draws the field and nothing else: no header, HUD,
+            # nameplates, banners or damage numbers. The panes carry the game state.
+            return
         self._draw_labels(screen)
         self._draw_overlays(screen)
         self._draw_hud(screen)
@@ -859,6 +888,10 @@ class BattleScene(Scene):
     def _draw_hud(self, screen: Screen) -> None:
         from tanks.scenes.tutorial import PracticeScene
         L, s = self.layout, self.session
+        if getattr(s, "portrait", False):
+            # No chrome and no in-canvas text in portrait; every readout it used to
+            # own lives in the overlay panes (or has no home: see PLAN).
+            return
         top, cols = L.top, L.cols
         screen.fill(0, top, cols, 2, Palette.PANEL)
         pl = self.world.tanks
