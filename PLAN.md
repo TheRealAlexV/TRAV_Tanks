@@ -297,6 +297,8 @@ Countdown, names and numbers are **DOM above the canvas**, never drawn into the 
 
 Renderer: `CanvasTerm` from `play.html:1264-1617`, fed over WS. Grid pinned at `cw=6`, `120x33`, canvas 720x396 with an invisible 9px letterbox. System `monospace` only, no network `@font-face`, `imageSmoothingEnabled = false`, full repaint on every connect because OBS reloads a browser source on scene activation.
 
+Portrait render mode (`session.portrait`, operator layout switch) keeps the same 120x33 grid and landscape field, but the canvas carries **no text at all**: the header/HUD bands, nameplates, turn banner, damage numbers, off-screen distance, wind chip and the now-playing card are suppressed, so only field art is drawn. Where that state lives instead: round, score, turn and clock in `/m/hud`; names, turn marker and credits in `/m/players`; rules in `/m/rules`; shells in `/m/shells`; notices in `/m/notice` when the bridge sends one. Items with **no pane today**: angle/power/aim, HP hearts, the map name, phase text, wallet coins, wind, and damage numbers; the battle's banner text is not forwarded as a bridge `notice`, so it has no automatic home either. RoundResult, the pause menu and the match result are separate scenes and keep their text.
+
 ---
 
 ## 7. Architecture

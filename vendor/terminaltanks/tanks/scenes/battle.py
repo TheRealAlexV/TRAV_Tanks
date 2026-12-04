@@ -36,6 +36,11 @@ class BattleScene(Scene):
     def music(self):
         return (self.session.song(), "battle")
 
+    @property
+    def show_now_playing(self) -> bool:
+        """The track card is text on the canvas; portrait keeps the field pure art."""
+        return not getattr(self.session, "portrait", False)
+
     def __init__(self, app, session: MatchSession) -> None:
         super().__init__(app)
         try:
@@ -284,15 +289,6 @@ class BattleScene(Scene):
             return "WIND CALM"
         n = 1 + int(min(abs(w) / m, 0.999) * 4)
         return f"WIND {'◄' * n if w < 0 else '►' * n} {abs(w):.1f}"
-
-    def _wind_readout(self) -> tuple:
-        """The HUD's wind text and colour, for the portrait field chip (HUD is absent there)."""
-        wmax, wind = self.cfg_settings.wind, self.world.wind
-        if wmax <= 0:
-            return "WIND OFF", Palette.MUTED
-        if abs(wind) < 0.05:
-            return "WIND CALM", Palette.TEXT
-        return self._wind_text(), gradient(((0, Palette.OK), (0.6, Palette.AMBER), (1, Palette.DANGER)), abs(wind) / wmax)
 
     def _fx_on(self) -> bool:
         return self.app.settings.effects
@@ -810,14 +806,20 @@ class BattleScene(Scene):
         for e in w.explosions:
             e.draw(canvas)
         screen.blit(canvas, L.fx, L.fy, self.shake.offset(w.rng, self._fx_on()))
+        portrait = getattr(self.session, "portrait", False)
         for ox, oh in self._off:                                                  # off-screen marker: how far above the field it is
             cx = clamp(L.fx + int(ox), L.fx + 3, L.fx + L.fcols - 8)
             screen.put(cx, L.fy, "▲", Palette.WHITE)
-            screen.text(cx + 1, L.fy, f"{int(oh)}", Palette.WHITE)
+            if not portrait:                                                      # the distance is text; the arrow is art
+                screen.text(cx + 1, L.fy, f"{int(oh)}", Palette.WHITE)
         if self.flash > 0 and self._fx_on():
             screen.tint(L.fx, L.fy, L.fcols, L.frows, (255, 255, 255), self.flash * 0.45)
         if self.phase is Phase.BLESSING and self.bless is not None:
-            self.bless.draw(screen, L, self._cell_of)
+            self.bless.draw(screen, L, self._cell_of, labels=not portrait)
+        if portrait:
+            # Portrait render mode draws the field and nothing else: no header, HUD,
+            # nameplates, banners or damage numbers. The panes carry the game state.
+            return
         self._draw_labels(screen)
         self._draw_overlays(screen)
         self._draw_hud(screen)
@@ -875,12 +877,8 @@ class BattleScene(Scene):
         from tanks.scenes.tutorial import PracticeScene
         L, s = self.layout, self.session
         if getattr(s, "portrait", False):
-            # No chrome row in portrait; the wind readout is gameplay, not chrome, so
-            # it becomes a small chip in the field's top-right corner (it used to sit
-            # in the bottom HUD row). Everything else the HUD owned is on the pane.
-            wt, wc = self._wind_readout()
-            if wt:
-                screen.text(L.cols - 2 - len(wt), L.fy, wt, wc, Palette.PANEL)
+            # No chrome and no in-canvas text in portrait; every readout it used to
+            # own lives in the overlay panes (or has no home: see PLAN).
             return
         top, cols = L.top, L.cols
         screen.fill(0, top, cols, 2, Palette.PANEL)
