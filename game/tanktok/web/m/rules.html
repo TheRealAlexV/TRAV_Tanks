@@ -15,17 +15,18 @@
  * thing allowed a line.
  *
  * There is no second, longer presentation. A scrolling page was built and
- * dropped: it needed 300px of height to be readable, the band under the game
- * has 107px, and two volumes of the same text means two places to drift. One
- * line, ten rules, seven seconds each: the whole set cycles in 70 seconds.
+ * dropped: it needed 300px of height to be readable, and two volumes of the
+ * same text means two places to drift. One line, ten rules, seven seconds
+ * each: the whole set cycles in 70 seconds.
  *
- * 720 reference: 634 x 44 at the bottom of the safe band. At 634 wide --u is
- * 19.7px, so the fact sits at 29.6px and the line plus its rule is 32px, which
- * leaves 12px of air in a 44px slot. The height term only bites in a crop
- * shorter than that, where it keeps the line from overflowing. */
+ * 720 box: 634 x 44 at (14, 667), between the roster and the notice. --u is
+ * 27, the fact is 27 regular (body copy, not a headline), the kicker is 20
+ * bold and the rule number 20. Line 27 + padding 8 + the 2px dwell rule = 37
+ * of the 44; the remaining 7 is air, so a regular-weight sentence never looks
+ * crowded against the rule that times it. */
 .pane {
   --pc: #ff526c;
-  --u: clamp(16px, min(3.1vw, 48vh), 42px);
+  --u: clamp(27px, 4.26vw, 46px);
 }
 
 .tk {
@@ -35,9 +36,8 @@
   padding-top: .12em;
   white-space: nowrap;
   min-width: 0;
-  animation: fade .5s ease both;
 }
-.tk .n { font-size: .7em; color: var(--ink-3); letter-spacing: .06em; }
+.tk .n { font-size: .74em; font-weight: 700; color: var(--ink-2); letter-spacing: .06em; }
 .tk .vbar {
   align-self: center;
   flex: 0 0 auto;
@@ -46,10 +46,10 @@
   background: var(--ink-3);
   opacity: .55;
 }
-.tk .kick { flex: 0 0 auto; }
+.tk .kick { flex: 0 0 auto; font-weight: 700; }
 .tk .fact {
-  font-size: 1.5em;
-  font-weight: 700;
+  font-size: 1em;
+  font-weight: 400;
   line-height: 1;
   letter-spacing: -.014em;
   overflow: hidden;
@@ -60,7 +60,7 @@
 .tk.swap .fact, .tk.swap .kick, .tk.swap .n { opacity: 0; }
 .tk .fact, .tk .kick, .tk .n { transition: opacity .32s ease; }
 
-.rule { margin-top: .5em; }
+.rule { margin-top: .2em; }
 .rule > i { transition: width 7s linear; }
 </style>
 </head>
@@ -106,10 +106,10 @@
        the browser commit the 100% width before the 7s drain is armed. */
     fill.style.transition = 'none';
     fill.style.width = '100%';
-    requestAnimationFrame(() => requestAnimationFrame(() => {
+    setTimeout(() => {
       fill.style.transition = '';
       fill.style.width = '0%';
-    }));
+    }, 30);
   }
 
   function cycle() {
@@ -129,6 +129,7 @@
        sent a flag would be dead air. rules_ticker:false / rules.ticker:false
        mutes it; layout.panes switches the whole pane off. */
     has: (m) => {
+      if (m && m.shellMenu) return false;
       const r = (m && m.rules) || {};
       if (m && (m.rulesTicker === false || r.ticker === false)) return false;
       return items.length > 0;

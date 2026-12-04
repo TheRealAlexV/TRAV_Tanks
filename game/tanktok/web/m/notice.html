@@ -1,125 +1,190 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>tanktok · notice</title>
-<link rel="icon" href="data:,">
-<link rel="stylesheet" href="/m/pane.css">
+<link rel="stylesheet" href="pane.css">
 <style>
-/* NOTICE — one line for one viewer: "@name your Future Encounter is queued".
- *
- * Address first: if the line opens with an @handle it is split off and set
- * heavier in that viewer's team colour, so the person it belongs to catches it
- * in a moving chat. The handle is matched against the roster, so the colour is
- * a fact, not decoration. Everything else stays in one weight of off-white.
- *
- * The tick on the left is the pane's only mark; it is the same 2px tick the
- * players list gives the player on the clock.
- *
- * 720 reference: 634 x 52 at the bottom of the safe band, under the ticker.
- * At 634 wide --u is 16.5px, so the sentence sits at 21px and one line plus
- * its tick fills 30 of the 52; the two-line clamp is the overflow guard for a
- * long handle, and it just about lands inside the slot. */
-.pane {
-  --pc: #fae1d5;
-  --u: clamp(15px, min(2.6vw, 46vh), 40px);
-  display: grid;
-  align-items: center;
-}
+  /* NOTICE — the one transient line. 634 x 44 at (14, 475): the bottom 44px of
+     the field, which the game no longer writes on. It draws nothing at all
+     until there is news, so most frames it costs zero pixels; when there is
+     news it is the only place in the set where a sentence may sit over art.
 
-.line {
-  display: flex;
-  align-items: center;
-  gap: .6em;
-  animation: rise .38s cubic-bezier(.2, .85, .2, 1) both;
-}
+     One owner for everything momentary, in rank order:
+       intro  (round + map, 3.0s)      banner (TARGET DESTROYED, 2.6s)
+       hit    (DIRECT HIT -1, 1.5s)    shell  (SHELL 06 - FOXFIRE, 2.4s)
+       notice (the gifter's message, 8.0s)
 
-.mark {
-  flex: 0 0 auto;
-  width: max(2px, .26vh);
-  height: 1.5em;
-  background: var(--ink-2);
-  opacity: .6;
-}
+     A higher rank cuts in; nothing queues forever. Each event shows once per
+     id, so a repeated hit needs an id from the bridge (see NOTES).
 
-.txt {
-  font-size: 1.3em;
-  font-weight: 600;
-  line-height: 1.22;
-  letter-spacing: -.006em;
-  color: var(--ink-2);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-.txt b { font-weight: 700; color: var(--ink); }
-.txt b.ta { color: var(--a-pale); }
-.txt b.tb { color: var(--b-pale); }
+     720 sizes: the sentence 27 regular, its lead (a handle, a banner, a shell
+     number) 27 bold. No figures here: nothing on this line is read at a
+     glance, it is read because it moved. */
+
+  .pane {
+    --u: clamp(27px, 4.26vw, 46px);
+    display: grid;
+    align-content: center;
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 .45em;
+  }
+
+  .line {
+    display: flex;
+    align-items: baseline;
+    gap: .42em;
+    min-width: 0;
+  }
+
+  /* The mark is the team, when the line has one. 2px, the same width as the
+     clock rule, because it is the same kind of thing: colour that means state. */
+  .mark {
+    flex: 0 0 auto;
+    width: 2px;
+    height: .92em;
+    align-self: center;
+    background: var(--gold);
+  }
+  .mark.ta { background: var(--a); }
+  .mark.tb { background: var(--b); }
+
+  .txt {
+    font-size: 1em;
+    font-weight: 400;
+    line-height: 1.22;
+    letter-spacing: -.006em;
+    color: var(--ink-2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .txt b { font-weight: 700; color: var(--ink); }
+  .txt b.ta { color: var(--a); }
+  .txt b.tb { color: var(--b); }
+
+  body.first .line { animation: rise .26s ease both; }
 </style>
 </head>
 <body data-pane="notice">
-<div class="pane">
-  <div class="line" id="line">
-    <span class="mark" id="mark"></span>
-    <span class="txt" id="txt"></span>
+  <div class="pane">
+    <div class="line" id="line">
+      <span class="mark" id="mark"></span>
+      <span class="txt" id="txt"></span>
+    </div>
   </div>
-</div>
-<script src="/m/mstate.js"></script>
+<script src="mstate.js"></script>
 <script>
-(() => {
+(function () {
+  'use strict';
   const T = window.TankTok;
-  const txt = document.getElementById('txt');
-  const line = document.getElementById('line');
   const mark = document.getElementById('mark');
+  const txt = document.getElementById('txt');
 
-  /* A notice that never clears is a real failure mode (a stale sticky frame
-     re-sent by the bridge), and it would sit in the safe band all match. Twenty
-     seconds is long enough for any one notice and short enough to forget. A new
-     text re-arms it. */
-  const HOLD_MS = 20000;
-  let key = '', expiry = 0, drawn = '';
+  const RANK = { intro: 4, banner: 3, hit: 3, shell: 2, notice: 1 };
+  const HOLD = { intro: 3000, banner: 2600, hit: 1500, shell: 2400, notice: 8000 };
 
-  function teamOf(m, name) {
-    const want = name.replace(/^@/, '').toLowerCase();
-    for (let t = 0; t < 2; t++) {
-      if (((m.teams && m.teams[t]) || []).some((p) => p.name.toLowerCase() === want)) return t;
+  const started = new Map();   /* key -> when it first took the line */
+  const done = new Map();      /* key -> when its hold ran out */
+  let cur = null;
+
+  function pad2(n) { return String(Math.max(0, Number(n) | 0)).padStart(2, '0'); }
+
+  function candidates(m) {
+    const out = [];
+    const ev = m && m.event;
+    if (ev && ev.text) {
+      out.push({
+        key: 'ev:' + (ev.kind || 'banner') + ':' + (ev.id || ev.text),
+        kind: ev.kind || 'banner', text: ev.text, team: ev.team, ms: ev.ms,
+      });
     }
-    return -1;
+    const sh = m && m.selectedShell;
+    if (sh && (sh.n || sh.name)) {
+      out.push({
+        key: 'sh:' + sh.n + sh.name, kind: 'shell', team: null,
+        text: 'SHELL ' + pad2(sh.n) + (sh.name ? ' \u00b7 ' + sh.name : ''),
+      });
+    }
+    if (m && m.map) {
+      out.push({
+        key: 'intro:' + m.round + ':' + m.map, kind: 'intro', team: null,
+        text: 'ROUND ' + pad2(m.round) + ' \u00b7 ' + m.map,
+      });
+    }
+    const nt = m && m.notice && m.notice.text;
+    if (nt) out.push({ key: 'nt:' + nt, kind: 'notice', team: null, text: String(nt) });
+    return out;
   }
 
-  function render(m) {
-    const text = String((m.notice && m.notice.text) || '');
-    if (!text || text === drawn) return;
-    drawn = text;
+  function hold(c) { return c.ms || HOLD[c.kind] || 2000; }
 
-    const lead = text.match(/^@\S+\s*/);
-    const head = lead ? lead[0].trim() : '';
-    const rest = lead ? text.slice(lead[0].length) : text;
-    const team = head ? teamOf(m, head) : -1;
+  function pick(m) {
+    const now = Date.now();
+    const live = candidates(m).filter((c) => !done.has(c.key));
 
-    txt.innerHTML = (head ? '<b class="' + (team === 1 ? 'tb' : team === 0 ? 'ta' : '')
-      + '">' + T.esc(head) + '</b> ' : '') + T.esc(rest);
-    mark.style.background = team === 1 ? 'var(--b)' : team === 0 ? 'var(--a)' : 'var(--ink-2)';
+    /* The line keeps what it has until the hold runs out, unless something of
+       a higher rank is waiting: a hit interrupts a gift notice, nothing
+       interrupts a hit. */
+    if (cur) {
+      const same = live.find((c) => c.key === cur.key);
+      if (same && now - (started.get(cur.key) || now) <= hold(same)) {
+        const wait = live.find((c) => !started.has(c.key) && (RANK[c.kind] || 0) > (RANK[cur.kind] || 0));
+        if (!wait) return same;
+      }
+      if (same) done.set(cur.key, now);
+      cur = null;
+    }
 
-    /* Restart the entrance when the text changes; the element is reused so a
-       same-frame repaint cannot make it flicker. */
-    line.style.animation = 'none';
-    void line.offsetWidth;
-    line.style.animation = '';
+    let best = null;
+    for (const c of live) {
+      if (started.has(c.key)) continue;
+      if (!best || (RANK[c.kind] || 0) > (RANK[best.kind] || 0)) best = c;
+    }
+    if (!best) return null;
+
+    /* Two maps that only ever grow: drop the oldest keys past 60. */
+    if (done.size > 60) {
+      const keys = [...done.keys()].slice(0, done.size - 60);
+      keys.forEach((k) => done.delete(k));
+    }
+    started.set(best.key, now);
+    cur = best;
+    return best;
+  }
+
+  function paint(c) {
+    mark.className = 'mark' + (c.team === 1 ? ' tb' : c.team === 0 ? ' ta' : '');
+    if (c.kind === 'notice') {
+      /* The handle is the part a viewer looks for; the rest is the sentence
+         said to them last time. Bold the lead word, regular the rest. */
+      const m = c.text.match(/^(@\S+)\s*([\s\S]*)$/);
+      const lead = m ? m[1] : '';
+      const rest = m ? m[2] : c.text;
+      const cls = c.team === 1 ? 'tb' : c.team === 0 ? 'ta' : '';
+      txt.innerHTML = (lead ? '<b class="' + cls + '">' + esc(lead) + '</b> ' : '') + esc(rest);
+    } else {
+      txt.innerHTML = '<b>' + esc(c.text) + '</b>';
+    }
+  }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, (ch) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]
+    ));
   }
 
   T.boot('notice', {
     has: (m) => {
-      const t = String((m && m.notice && m.notice.text) || '');
-      if (!t) return false;
-      if (m.demo) return true;          /* a preview must not time out */
-
-      if (t !== key) { key = t; expiry = Date.now() + HOLD_MS; }
-      return Date.now() < expiry;
+      const c = pick(m);
+      if (!c) return false;
+      paint(c);
+      return true;
     },
-    render,
+    /* Nothing here is redrawn per frame: the line changes only when the queue
+       changes, and the queue is decided in has(). */
+    render: () => {},
   });
 })();
 </script>

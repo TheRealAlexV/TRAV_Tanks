@@ -8,79 +8,83 @@
 <link rel="stylesheet" href="/m/pane.css">
 <style>
 /* PLAYERS — who is seated and what they hold, for both teams at once.
+ * 634 x 144 at (14, 523), directly under the HUD and flush with it.
  *
- * The box never changes shape: rows are one fixed height and the list hangs
- * from the top, so two players and eight players look like the same object
- * with a different amount of ink. Eight is the budget; anything beyond it is
- * clipped, and the seat count in the column head says so.
+ * 144px, 2 columns x 4 rows, and the arithmetic is the whole story:
+ *   head 22 (a 20px bold letter + the seat count) + hairline 1 = 23
+ *   four rows of 30.25 = 121
+ *   total 144, no air to give away
+ * A 30px row carries a 27px name with 3px of leading: the name's cap is 19,
+ * so two rows of ink are 38 apart and cannot touch. Credits are inline on the
+ * same row, right-aligned, because a second line does not exist here.
  *
- * TWO BOXES, ONE PAGE. At 720 x 1280 the band has 107px under the game, which
- * is not enough for two 4-row columns at a legible size (measured: 12px). The
- * 634 wide band minus the 540 wide game leaves a 94 x 405 strip, so on a
- * tall box this page goes single-column: one team head, its rows, then the
- * other team, each row a name with the credits under it. That buys 405px of
- * height for 8 players (45px a row) at the cost of width: 81px of text, ~9
- * characters, so long handles ellipsize. On a wide box the original two-column
- * scoreboard stands. Same markup, same render, one media query.
- *
- * Credits are plain figures in the team's own colour, tabular so a column of
- * them lines up. The word "credits" appears once, in the head.
+ * Anything past four a side is clipped, and the seat count in the head still
+ * says the true number, so a full team never looks like a short one. A * name
+ * stays: the longest demo handle ellipsizes at the column edge by design.
  */
 .pane {
   --pc: #5ae6a0;
-  --u: clamp(13px, min(2.6vw, 8vh), 30px);
-  padding-top: .3em;
+  --u: clamp(27px, 4.26vw, 46px);
+  padding: 0 .45em;
 }
 
 .cols {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  column-gap: min(5.5vw, 3em);
-  align-items: start;
+  column-gap: min(5.5vw, 2.6em);
+  height: 100%;
 }
-.col { --tc: var(--a); }
+.col {
+  --tc: var(--a);
+  display: grid;
+  grid-template-rows: 22px 1px 1fr;
+  min-height: 0;
+}
 .col.b { --tc: var(--b); }
 
 .head {
   display: flex;
   align-items: baseline;
-  gap: .4em;
-  padding-bottom: .28em;
+  gap: .35em;
+  height: 22px;
 }
-.head b { font-size: 1.05em; font-weight: 700; line-height: 1; color: var(--tc); }
+.head b { font-size: .74em; font-weight: 700; line-height: 1; color: var(--tc); }
 .head .count {
   margin-left: auto;
   display: inline-flex;
   align-items: baseline;
   gap: .35em;
 }
-.head .count b { font-size: .82em; color: var(--tc); }
+.head .count b { font-size: .74em; color: var(--tc); }
+/* The tank's health, not a player's: three points is the whole game, so it
+   belongs on the team line, next to the letter, where a viewer looks first. */
+.head .hp { font-size: .74em; font-weight: 700; line-height: 1; color: var(--ink-2); }
 
 .hair {
-  height: var(--hair);
+  height: 1px;
   background: var(--tc);
   opacity: .3;
-  margin-bottom: .5em;
 }
 
-.rows { display: grid; grid-auto-rows: 2.5em; }
+.rows { display: grid; grid-template-rows: repeat(4, 1fr); min-height: 0; }
 .row {
   position: relative;
   display: grid;
   grid-template-columns: 1fr auto;
-  align-items: baseline;
-  gap: .5em;
-  padding-left: .55em;
+  align-items: center;
+  gap: .4em;
+  padding-left: .5em;
+  min-height: 0;
 }
 .row .nm {
   font-size: 1em;
-  font-weight: 600;
-  line-height: 1.1;
+  font-weight: 700;
+  line-height: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.row .cr { font-size: 1.05em; font-weight: 700; color: var(--tc); }
+.row .cr { font-size: 1em; font-weight: 700; line-height: 1; color: var(--tc); }
 /* Nothing to spend is a fact worth muting, not a colour. */
 .row .cr.zero { color: var(--ink-3); }
 
@@ -91,8 +95,8 @@
   content: "";
   position: absolute;
   left: 0;
-  top: .45em;
-  bottom: .45em;
+  top: 6px;
+  bottom: 6px;
   width: var(--rule);
   background: var(--tc);
 }
@@ -103,33 +107,10 @@ body.first .row {
   animation-delay: calc(var(--i) * 35ms);
 }
 
-/* ---- tall box: the 94 x 405 strip beside the game ----------------------- */
-@media (max-aspect-ratio: 1/1) {
-  /* 3.2vh of 405 = 13px: measured against the 8-seat fixture, this is the
-     largest size that keeps 6 of 8 names whole (only the 40-character joke
-     handle and Nocturne_42 ellipsize). At 14px the third one goes. */
-  .pane { --u: clamp(12.5px, 3.2vh, 20px); padding-top: .2em; padding-inline: .35em; }
-  .cols {
-    grid-template-columns: 1fr;
-    row-gap: .9em;
-  }
-  /* 81px of text cannot hold "TEAM A ... 6 SEATED" on one line, and the
-     count sits directly above its own rows, so the words go and the
-     letters stay. The count drops to ink so it never reads as a score. */
-  .head { padding-bottom: .2em; }
-  .head .micro { display: none; }
-  .head .count b { color: var(--ink-3); }
-  .hair { margin-bottom: .3em; }
-  .rows { grid-auto-rows: auto; row-gap: .3em; }
-  .row {
-    grid-template-columns: 1fr;
-    gap: .06em;
-    padding-left: .5em;
-    padding-block: .1em;
-  }
-  .row .cr { font-size: .95em; }
-  .row.on::before { top: .2em; bottom: .2em; }
-}
+/* ---- one box, no fallbacks ----------------------------------------------
+   The page is drawn for 634 x 144. A narrower crop cannot hold eight names at
+   the floor, and shrinking the type to fit is the bug this revision removes,
+   so there is no second layout to rot: the page keeps its sizes and clips. */
 </style>
 </head>
 <body data-pane="players">
@@ -137,7 +118,7 @@ body.first .row {
   <div class="cols">
     <section class="col a" data-team="0">
       <div class="head">
-        <span class="micro">TEAM</span><b class="ta">A</b>
+        <span class="micro">TEAM</span><b class="ta">A</b><span class="hp fig" data-hp>3/3</span>
         <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
       </div>
       <div class="hair"></div>
@@ -145,7 +126,7 @@ body.first .row {
     </section>
     <section class="col b" data-team="1">
       <div class="head">
-        <span class="micro">TEAM</span><b class="tb">B</b>
+        <span class="micro">TEAM</span><b class="tb">B</b><span class="hp fig" data-hp>3/3</span>
         <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
       </div>
       <div class="hair"></div>
@@ -157,11 +138,10 @@ body.first .row {
 <script>
 (() => {
   const T = window.TankTok;
-  /* Eight seated is the budget: four a side. A ninth viewer is not dropped from
-     the match, only from this pane - the count in the team's head keeps saying
-     the true number, so a full team never looks like a short one. (The wide
-     layout fits four rows a column in 188px; the strip fits four a column in
-     405px. Same number, so the same cap serves both boxes.) */
+  /* Eight seated is the budget: four a side, four rows of 34px in a 184px box.
+     A ninth viewer is not dropped from the match, only from this pane - the
+     count in the team's head keeps saying the true number, so a full team
+     never looks like a short one. */
   const MAX = 4;
   const cols = [...document.querySelectorAll('.col')];
   let sig = '';
@@ -177,8 +157,9 @@ body.first .row {
 
   function render(m) {
     const teams = (m && m.teams) || [[], []];
+    const hearts = (m && m.hearts) || [[0, 0], [0, 0]];
     const next = teams.map((t) => t.map((p) => p.name + p.credits + (p.up ? 1 : 0)).join(','))
-      .join('|');
+      .join('|') + '#' + hearts.map((h) => h.join('/')).join('|');
     if (next === sig) return;
     sig = next;
 
@@ -190,6 +171,10 @@ body.first .row {
 
     cols.forEach((col, t) => {
       const list = teams[t] || [];
+      const hp = hearts[t] || [0, 0];
+      const hpEl = col.querySelector('[data-hp]');
+      hpEl.textContent = hp[1] ? hp[0] + '/' + hp[1] : '';
+      hpEl.style.display = hp[1] ? '' : 'none';
       col.querySelector('[data-count]').textContent = String(list.length);
       col.querySelector('[data-rows]').innerHTML = list.slice(0, MAX)
         .map((p, i) => row(p, i)).join('');
@@ -199,7 +184,8 @@ body.first .row {
   }
 
   T.boot('players', {
-    has: (m) => !!(m && m.teams && (m.teams[0].length || m.teams[1].length)),
+    /* The picker takes this block's slot; see hud.html. */
+    has: (m) => !!(m && !m.shellMenu && m.teams && (m.teams[0].length || m.teams[1].length)),
     render,
   });
 })();
