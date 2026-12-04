@@ -65,7 +65,11 @@ class Arena:
     def portrait(self, value: bool) -> None:
         """Portrait render mode. Applies to the live session's next BattleScene build
         (the next round or a restart): the field takes the header/HUD rows, so the
-        battlefield itself is rebuilt that size rather than resized mid-match."""
+        battlefield itself is rebuilt that size rather than resized mid-match.
+
+        The socket server no longer drives this: live portrait is a per-client
+        output mode (``protocol.strip_text``) so the landscape and portrait
+        canvases share one arena. Kept for a direct arena caller and m18."""
         self._portrait = bool(value)
         if self.session is not None:
             self.session.portrait = self._portrait

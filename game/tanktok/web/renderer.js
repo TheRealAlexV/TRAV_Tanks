@@ -242,11 +242,16 @@
   // ---- connection ------------------------------------------------------
   // Full repaint on every connect: OBS reloads the browser source when a scene
   // activates, and the server answers every connection with a 0x01 snapshot.
+  // The render mode is per client and comes from the browser source URL:
+  // /game is landscape, /game?portrait=1 gets the same live cells with text
+  // blanked. Only portrait travels on the upgrade, never an operator token.
   // While retrying, the canvas keeps the last painted frame (never blanked).
   let backoff = 250;
   function connect() {
     const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(scheme + '//' + location.host + '/game');
+    const portrait = new URLSearchParams(location.search).get('portrait');
+    const query = portrait === null ? '' : '?portrait=' + encodeURIComponent(portrait);
+    const ws = new WebSocket(scheme + '//' + location.host + '/game' + query);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
       backoff = 250;

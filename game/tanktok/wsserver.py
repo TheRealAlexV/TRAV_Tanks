@@ -8,7 +8,9 @@ slept.  Cells come from ``Arena.io.frames`` (``ControlIO.present``), state from
 Routes:
 
     GET /            index.html
-    GET /game        index.html (WebSocket upgrade here)
+    GET /game        index.html (WebSocket upgrade here; ?portrait=1 asks for
+                     text-free frames for this client only, ?portrait=0 pins it
+                     to landscape regardless of the operator layout default)
     GET /control     control.html, the operator console
     GET /renderer.js renderer.js'
 
@@ -155,6 +157,20 @@ def _query_token(query: str) -> str | None:
             return unquote(value)
     return None
 
+def _query_flag(query: str, name: str) -> bool | None:
+    """A per-client switch on the upgrade URL, e.g. ``?portrait=1``.
+
+    ``None`` means the URL said nothing, so the operator layout default keeps
+    applying; ``False`` is an explicit landscape, and it outranks that default.
+    """
+    for part in query.split("&"):
+        key, _sep, value = part.partition("=")
+        if unquote(key) != name:
+            continue
+        value = unquote(value).strip().lower()
+        return value not in ("0", "false", "no", "off")
+    return None
+
 
 def _frame(opcode: int, payload: bytes) -> bytes:
     """One unmasked, final WebSocket frame (server -> client)."""
@@ -175,7 +191,7 @@ class Client:
     __slots__ = (
         "sock", "addr", "rbuf", "outbuf", "ws", "ready", "needs_full",
         "close_after", "closed", "frag", "frag_op", "write_reg", "operator",
-        "role",
+        "role", "portrait",
     )
 
     def __init__(self, sock: socket.socket, addr) -> None:
@@ -193,6 +209,9 @@ class Client:
         self.write_reg = False
         self.operator = False     # authenticated with the operator token
         self.role = ROLE_VIEWER   # viewer | bridge | operator (see _set_role)
+        # Per-client render mode: None follows the operator layout default,
+        # True asks for text-free frames, False keeps full landscape chrome.
+        self.portrait: bool | None = None
 
 
 class Server:
@@ -357,16 +376,30 @@ class Server:
             pass
 
     # -- the game -> panels seam -----------------------------------------
+    def portrait_for(self, client: Client) -> bool:
+        """This client's render mode: its URL switch, else the operator default."""
+        if client.portrait is not None:
+            return client.portrait
+        return bool(self.layout["portrait"])
+
     def _drain_frames(self) -> None:
         for cols, rows, full, payload in self.arena.io.drain():
             if full:
-                msg = protocol.encode_full(cols, rows, payload)
+                plain = protocol.encode_full(cols, rows, payload)
+                stripped = None
                 for client in list(self.clients):
                     if client.ready and client.ws:
-                        self._send_binary(client, msg)
+                        if self.portrait_for(client):
+                            if stripped is None:
+                                stripped = protocol.encode_full(
+                                    cols, rows, protocol.strip_text(payload))
+                            self._send_binary(client, stripped)
+                        else:
+                            self._send_binary(client, plain)
                         client.needs_full = False
             elif payload:
-                msg = protocol.encode_delta(payload)
+                plain = protocol.encode_delta(payload)
+                stripped = None
                 for client in list(self.clients):
                     if not (client.ready and client.ws):
                         continue
@@ -375,7 +408,12 @@ class Server:
                     # scene swap used to blank the overlay for a whole round).
                     if client.needs_full and not self._snapshot(client):
                         continue
-                    self._send_binary(client, msg)
+                    if self.portrait_for(client):
+                        if stripped is None:
+                            stripped = protocol.encode_delta(protocol.strip_text(payload))
+                        self._send_binary(client, stripped)
+                    else:
+                        self._send_binary(client, plain)
 
     def _snapshot(self, client: Client) -> bool:
         """Send the live grid as 0x01 so a client starts from a real frame.
@@ -386,6 +424,8 @@ class Server:
         cols, rows = self.arena.io.size()
         try:
             records = protocol.pack_cells(self.arena.app.screen.back)
+            if self.portrait_for(client):
+                records = protocol.strip_text(records)
             msg = protocol.encode_full(cols, rows, records)
         except (ValueError, IndexError, TypeError) as exc:     # screen not built yet
             self.log(f"snapshot deferred: {exc}")
@@ -996,6 +1036,7 @@ class Server:
             ).encode("ascii")
             self._set_role(client, ROLE_OPERATOR if self._authorise(client, _query_token(query))
                            else ROLE_VIEWER)
+            client.portrait = _query_flag(query, "portrait")
             client.ws = True
             client.ready = True
             self.log(f"client {client.addr[0]}:{client.addr[1]} websocket open ({client.role})")
@@ -1358,9 +1399,9 @@ class Server:
         self.layout["force"] = force
         self.layout["portrait"] = portrait
         self.layout["panes"].update(updates)
-        # The canvas is drawn server-side: set it here so the game page drops its own
-        # chrome when the pane set owns it. Takes effect at the next round/restart.
-        self.arena.portrait = portrait
+        # A default render mode for clients that did not ask for one. The arena
+        # itself stays in the landscape world: a per-client switch outranks this
+        # and both canvases must show the same live match.
         self._push_state(self.clock)          # panes see it without waiting a tick
         return {"ok": True, "cmd": "layout", "layout": self.layout_payload()}
 

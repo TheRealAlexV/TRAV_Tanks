@@ -167,13 +167,14 @@ def main() -> int:
           replies[0].get("ok") is False and server.state_payload()["layout"]["portrait"] is False,
           repr(replies))
     replies = drive(server, op, {"t": "layout", "portrait": True})
-    check("the operator switches the game to portrait",
+    check("the operator switches the default render mode to portrait",
           replies[0].get("layout", {}).get("portrait") is True
-          and server.arena.portrait is True, repr(replies))
+          and server.arena.portrait is False, repr(replies))
     check("portrait rides the next state frame",
           server.state_payload()["layout"]["portrait"] is True, "")
     drive(server, op, {"t": "layout", "portrait": False})
-    check("portrait switches back off", server.arena.portrait is False, "")
+    check("portrait switches back off", server.layout["portrait"] is False, "")
+    check("the arena stayed landscape the whole time", server.arena.portrait is False, "")
 
     # -- the wire, not just the helper: a 0x03 frame carries the block ------
     op.sent = bytearray()

@@ -4,10 +4,12 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
 
     0x01  FULL   u8 cols, u8 rows, then the whole grid as 14-byte cell records.
                  Sent first on every connection (a fresh snapshot) and after
-                 any grid resize.
+                 any grid resize. A client that asked for portrait receives the
+                 same records with text glyphs blanked to spaces.
     0x02  DELTA  the 14-byte records for changed cells only, nothing else.
                  Exactly the payload ``ControlIO.present()`` handed over; a
-                 delta is never empty.
+                 delta is never empty. Portrait clients get the text-free
+                 variant of the same records.
     0x03  STATE  UTF-8 JSON, the dict from PLAN 5.10:
                  {mode, phase, turn, round, wins, wind, map,
                   selected_shell:{n, name},
@@ -106,6 +108,26 @@ def encode_full(cols: int, rows: int, records: bytes) -> bytes:
         raise ValueError("full-frame payload is not a whole number of cell records")
     return bytes((FULL, _check_dim("cols", cols), _check_dim("rows", rows))) + records
 
+
+def strip_text(records: bytes) -> bytes:
+    """Return the same cell records with every text glyph blanked to a space.
+
+    A portrait client shares the live landscape world, so its frame is derived
+    from the one render instead of being drawn a second time.  Text is what the
+    terminal renderer writes with ``Screen.text``; the field art is block and
+    geometric glyphs, none of them ASCII, so an ASCII printable codepoint is
+    text, and a non-ASCII codepoint is only text when it is alphanumeric.
+    Colour is left alone: the space paints nothing, and the cell keeps the
+    background the draw had already merged under the glyph.
+    """
+    out = bytearray(records)
+    for off in range(0, len(out), CELL_SIZE):
+        cp = out[off + 4] | out[off + 5] << 8 | out[off + 6] << 16 | out[off + 7] << 24
+        if 0x2500 <= cp <= 0x25FF:          # box drawing / geometric art, never text
+            continue
+        if 0x20 <= cp <= 0x7E or (cp >= 0x80 and chr(cp).isalnum()):
+            out[off + 4:off + 8] = b" \x00\x00\x00"
+    return bytes(out)
 
 def encode_delta(records: bytes) -> bytes:
     """0x02: changed-cell records only. Deliberately no count or dimensions."""
