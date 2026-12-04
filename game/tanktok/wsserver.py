@@ -231,7 +231,7 @@ class Server:
         # Layout: which portrait panes the operator shows.  Always on the 0x03
         # frame (additive key) so a pane reads it from the same frame it already
         # parses; operator-only to change, defaults to everything visible.
-        self.layout: dict = {"force": False,
+        self.layout: dict = {"force": False, "portrait": False,
                              "panes": {pane: True for pane in LAYOUT_PANES}}
         self._refused_at: dict[str, float] = {}
         self._refusal_log: dict[tuple, dict] = {}
@@ -703,6 +703,7 @@ class Server:
     def layout_payload(self) -> dict:
         """A copy of the layout block: a frame never hands out live state."""
         return {"force": self.layout["force"],
+                "portrait": bool(self.layout["portrait"]),
                 "panes": dict(self.layout["panes"])}
 
     def state_payload(self, now: float | None = None) -> dict:
@@ -1318,8 +1319,16 @@ class Server:
         if not isinstance(force, bool):
             return {"ok": False, "reason": "bad-args", "cmd": "layout",
                     "layout": self.layout_payload()}
+        portrait = command.get("portrait", self.layout["portrait"])
+        if not isinstance(portrait, bool):
+            return {"ok": False, "reason": "bad-args", "cmd": "layout",
+                    "layout": self.layout_payload()}
         self.layout["force"] = force
+        self.layout["portrait"] = portrait
         self.layout["panes"].update(updates)
+        # The canvas is drawn server-side: set it here so the game page drops its own
+        # chrome when the pane set owns it. Takes effect at the next round/restart.
+        self.arena.portrait = portrait
         self._push_state(self.clock)          # panes see it without waiting a tick
         return {"ok": True, "cmd": "layout", "layout": self.layout_payload()}
 

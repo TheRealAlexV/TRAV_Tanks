@@ -100,12 +100,18 @@ class BattleScene(Scene):
 
     def _layout(self) -> Layout:
         s = self.app.screen
+        # Portrait render mode (session.portrait): no in-canvas chrome, so the field
+        # keeps the header and HUD rows instead of reserving them. Landscape reserves
+        # the same two bands as before, byte for byte.
+        portrait = getattr(self.session, "portrait", False)
+        chrome = 0 if portrait else HUD_TOP_ROWS + HUD_BOTTOM_ROWS
         fc = min(s.cols, MAX_FIELD_COLS)
-        fr = max(8, min(s.rows - HUD_TOP_ROWS - HUD_BOTTOM_ROWS, MAX_FIELD_ROWS))
+        fr = max(8, min(s.rows - chrome, MAX_FIELD_ROWS))
         if self.session.config.world_size:                  # LAN: both machines draw the same fixed-size battlefield
             fc, fr = self.session.config.world_size[0], self.session.config.world_size[1] // 2
-        top = max(0, (s.rows - (fr + HUD_TOP_ROWS + HUD_BOTTOM_ROWS)) // 2)
-        return Layout(s.cols, s.rows, (s.cols - fc) // 2, top + HUD_TOP_ROWS, fc, fr, top)
+        top = max(0, (s.rows - (fr + chrome)) // 2)
+        lead = 0 if portrait else HUD_TOP_ROWS
+        return Layout(s.cols, s.rows, (s.cols - fc) // 2, top + lead, fc, fr, top)
 
     def _build(self) -> None:
         self.layout = L = self._layout()
@@ -278,6 +284,15 @@ class BattleScene(Scene):
             return "WIND CALM"
         n = 1 + int(min(abs(w) / m, 0.999) * 4)
         return f"WIND {'◄' * n if w < 0 else '►' * n} {abs(w):.1f}"
+
+    def _wind_readout(self) -> tuple:
+        """The HUD's wind text and colour, for the portrait field chip (HUD is absent there)."""
+        wmax, wind = self.cfg_settings.wind, self.world.wind
+        if wmax <= 0:
+            return "WIND OFF", Palette.MUTED
+        if abs(wind) < 0.05:
+            return "WIND CALM", Palette.TEXT
+        return self._wind_text(), gradient(((0, Palette.OK), (0.6, Palette.AMBER), (1, Palette.DANGER)), abs(wind) / wmax)
 
     def _fx_on(self) -> bool:
         return self.app.settings.effects
@@ -859,6 +874,14 @@ class BattleScene(Scene):
     def _draw_hud(self, screen: Screen) -> None:
         from tanks.scenes.tutorial import PracticeScene
         L, s = self.layout, self.session
+        if getattr(s, "portrait", False):
+            # No chrome row in portrait; the wind readout is gameplay, not chrome, so
+            # it becomes a small chip in the field's top-right corner (it used to sit
+            # in the bottom HUD row). Everything else the HUD owned is on the pane.
+            wt, wc = self._wind_readout()
+            if wt:
+                screen.text(L.cols - 2 - len(wt), L.fy, wt, wc, Palette.PANEL)
+            return
         top, cols = L.top, L.cols
         screen.fill(0, top, cols, 2, Palette.PANEL)
         pl = self.world.tanks

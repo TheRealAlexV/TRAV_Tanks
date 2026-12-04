@@ -100,7 +100,8 @@ def main() -> int:
     state = server.state_payload()
     check("a fresh state frame carries layout", "layout" in state, repr(state.keys()))
     check("layout defaults all panes on",
-          state["layout"] == {"force": False, "panes": {p: True for p in PANES}},
+          state["layout"] == {"force": False, "portrait": False,
+                              "panes": {p: True for p in PANES}},
           repr(state.get("layout")))
 
     # -- a viewer is refused, exactly like every other operator command ------
@@ -120,7 +121,7 @@ def main() -> int:
           len(replies) == 1 and replies[0].get("ok") is True
           and replies[0].get("cmd") == "layout", repr(replies))
     check("the reply echoes the resulting layout",
-          replies[0].get("layout") == {"force": False,
+          replies[0].get("layout") == {"force": False, "portrait": False,
                                        "panes": {"hud": False, "players": True,
                                                  "notice": True, "shells": True,
                                                  "rules": True}},
@@ -154,6 +155,25 @@ def main() -> int:
           repr(replies))
     check("a refused batch applies nothing",
           server.state_payload()["layout"]["panes"] == before, "")
+
+    # -- portrait render mode: an operator switch on the same block ----------
+    check("portrait starts off", server.state_payload()["layout"]["portrait"] is False, "")
+    replies = drive(server, viewer, {"t": "layout", "portrait": True})
+    check("a viewer cannot switch the game to portrait",
+          replies[0].get("ok") is False and server.state_payload()["layout"]["portrait"] is False,
+          repr(replies))
+    replies = drive(server, op, {"t": "layout", "portrait": "yes"})
+    check("a non-boolean portrait is refused",
+          replies[0].get("ok") is False and server.state_payload()["layout"]["portrait"] is False,
+          repr(replies))
+    replies = drive(server, op, {"t": "layout", "portrait": True})
+    check("the operator switches the game to portrait",
+          replies[0].get("layout", {}).get("portrait") is True
+          and server.arena.portrait is True, repr(replies))
+    check("portrait rides the next state frame",
+          server.state_payload()["layout"]["portrait"] is True, "")
+    drive(server, op, {"t": "layout", "portrait": False})
+    check("portrait switches back off", server.arena.portrait is False, "")
 
     # -- the wire, not just the helper: a 0x03 frame carries the block ------
     op.sent = bytearray()

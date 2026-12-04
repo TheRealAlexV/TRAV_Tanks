@@ -47,7 +47,21 @@ class Arena:
         # Set by the server's pause/resume; lives here so every ``state()`` carries it,
         # whoever asks (S: a paused match must not look live to the bridge).
         self.paused = False
+        self._portrait = False               # portrait render mode: no in-canvas chrome
         self._pending: dict = {}
+
+    @property
+    def portrait(self) -> bool:
+        return self._portrait
+
+    @portrait.setter
+    def portrait(self, value: bool) -> None:
+        """Portrait render mode. Applies to the live session's next BattleScene build
+        (the next round or a restart): the field takes the header/HUD rows, so the
+        battlefield itself is rebuilt that size rather than resized mid-match."""
+        self._portrait = bool(value)
+        if self.session is not None:
+            self.session.portrait = self._portrait
 
     # -- lifecycle -----------------------------------------------------------
     @property
@@ -80,7 +94,7 @@ class Arena:
         cols, rows = self.app.term.size()
         if (cols, rows) != (self.app.screen.cols, self.app.screen.rows):
             self.app.screen.resize(cols, rows)
-        cfg = modes.ArenaConfig(self.app, self.net, seed)
+        cfg = modes.ArenaConfig(self.app, self.net, seed, portrait=self._portrait)
         self.session = modes.BUILDERS[mode](cfg)
         self.battle = self.app.stack[-1]
         return self
