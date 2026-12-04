@@ -23,13 +23,22 @@
  *   side gutters             2% / 90% -> x 14.4 .. 648
  * which leaves a safe band of 634 x 593 at (14, 163). Everything below is
  * derived from that band; the pages read their own box, so the same files
- * still work at 1080 wide, or in a 634 x 44 crop.
+ * still work at 1080 wide, where every size in the table below scales 1.5x.
  *
  * SIZING
- * A pane's type is set by its box width - how much text has to fit on the
- * line - with a height term as a cap, so a short crop cannot overflow. --u is
- * the em every page scales from. The floors are the legibility limit at this
- * sheet size: 15px of sheet is 8.1pt on a 390pt phone screen, 13px is 7pt.
+ * Type is set by what a phone viewer can read, not by what the box can hold.
+ * The sheet is 720 wide and lands on a ~390pt phone, so 720 of sheet is 390pt:
+ * body text is 27px of sheet (14.6pt - the size a phone sets a paragraph in),
+ * labels are 20px, and the two match figures (score, clock) are 40px. At 1080
+ * wide the same set scales to 46 / 34 / 69; TikTok's own captions there are
+ * 40-46, which is the check that these numbers are not invented.
+ *
+ * --u is the body em, read off the box width (4.26vw, floor 27px, ceiling
+ * 46px), so a 634-wide pane gets 27px and a 1080-wide pane gets 46px, with no
+ * second set of numbers to maintain. .micro is the label floor (max 20px), so
+ * a label can never be smaller than the smallest thing worth reading. Heights
+ * come from these sizes, not the other way round: the box table in the review
+ * notes is the budget that keeps each pane on its line at 27px.
  *
  * Legibility over live video comes from weight, size and one tight shadow
  * recipe (--ink-shadow, in em so it scales with the type). Contrast is ours to
@@ -98,14 +107,17 @@ body {
 body.on > .pane { visibility: visible; }
 
 /* ---- primitives --------------------------------------------------------- */
+/* The label floor: 20px of sheet at 720 (34px at 1080). Never smaller, even
+   when the em it inherits is small - a label that cannot be read is not a
+   label, it is texture. */
 .micro {
   font-family: var(--mono);
-  font-size: .42em;
+  font-size: max(20px, .74em);
   font-weight: 700;
   line-height: 1;
-  letter-spacing: .2em;
+  letter-spacing: .1em;
   text-transform: uppercase;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .fig {

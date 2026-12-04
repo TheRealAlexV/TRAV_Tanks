@@ -15,17 +15,17 @@
  * thing allowed a line.
  *
  * There is no second, longer presentation. A scrolling page was built and
- * dropped: it needed 300px of height to be readable, the band under the game
- * has 107px, and two volumes of the same text means two places to drift. One
- * line, ten rules, seven seconds each: the whole set cycles in 70 seconds.
+ * dropped: it needed 300px of height to be readable, and two volumes of the
+ * same text means two places to drift. One line, ten rules, seven seconds
+ * each: the whole set cycles in 70 seconds.
  *
- * 720 reference: 634 x 44 at the bottom of the safe band. At 634 wide --u is
- * 19.7px, so the fact sits at 29.6px and the line plus its rule is 32px, which
- * leaves 12px of air in a 44px slot. The height term only bites in a crop
- * shorter than that, where it keeps the line from overflowing. */
+ * 720 box: 634 x 44 at the bottom of the band. --u is 27, the fact is 31
+ * (1.15em) and the kicker and rule number are 20. The line, padding and its
+ * 2px rule come to 41, which is the height that box was cut for: a headline
+ * that a phone reads, not a 12px caption. */
 .pane {
   --pc: #ff526c;
-  --u: clamp(16px, min(3.1vw, 48vh), 42px);
+  --u: clamp(27px, 4.26vw, 46px);
 }
 
 .tk {
@@ -37,7 +37,7 @@
   min-width: 0;
   animation: fade .5s ease both;
 }
-.tk .n { font-size: .7em; color: var(--ink-3); letter-spacing: .06em; }
+.tk .n { font-size: .74em; color: var(--ink-2); letter-spacing: .06em; }
 .tk .vbar {
   align-self: center;
   flex: 0 0 auto;
@@ -48,7 +48,7 @@
 }
 .tk .kick { flex: 0 0 auto; }
 .tk .fact {
-  font-size: 1.5em;
+  font-size: 1.15em;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -.014em;
@@ -60,7 +60,7 @@
 .tk.swap .fact, .tk.swap .kick, .tk.swap .n { opacity: 0; }
 .tk .fact, .tk .kick, .tk .n { transition: opacity .32s ease; }
 
-.rule { margin-top: .5em; }
+.rule { margin-top: .2em; }
 .rule > i { transition: width 7s linear; }
 </style>
 </head>

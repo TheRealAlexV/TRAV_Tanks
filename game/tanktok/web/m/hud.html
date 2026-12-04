@@ -7,23 +7,28 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* HUD — the only always-on pane, so it carries the strongest hierarchy and the
- * only heavy figures in the set. One line of type, no box: round, score, whose
- * turn, seconds left. The countdown is the underline: a 2px rule that drains
- * left to right under the whole line, so the clock is readable at a glance
- * without reading a digit.
+/* HUD — the one place a viewer reads the match state: round, score, whose
+ * turn, seconds left. It is the only always-on pane and carries the only
+ * heavy figures in the set.
  *
- * 720 reference: a 634 x 80 slot at the top of the safe band, or the 720 x 180
- * crop. At 634 wide --u lands at 20px, which puts the clock at 43px - 23pt on
- * a phone - and the whole line at ~56px tall, so it clears an 80px slot with
- * air. Top-anchored: it sits at the top of whatever box the operator gives it. */
+ * The in-canvas header used to carry this too (six of the game's 33 rows,
+ * 18% of the panel) at a 6px cell, which is ~5px of glyph once the game is
+ * scaled into portrait. Two places drawing the same facts, neither readable.
+ * So the game header stops drawing round/score/turn/clock in portrait and
+ * this pane owns them; see REVIEW.md for what the game should keep.
+ *
+ * 720 box: 634 x 76 at the top of the band. --u is 27, so the score and the
+ * clock are 40px (cap height ~29), the turn name is 28, labels are 20. One
+ * line, and the countdown is its underline: a 2px rule that drains left to
+ * right, so the clock reads at a glance without reading a digit. The line
+ * clears 60px; the remaining 16 is air so it never touches the game. */
 .pane {
   --pc: #ffd15c;
-  --u: clamp(15px, min(3.2vw, 38vh), 44px);
+  --u: clamp(27px, 4.26vw, 46px);
   display: grid;
   align-content: start;
-  gap: .3em;
-  padding-top: .34em;
+  gap: .25em;
+  padding-top: .2em;
 }
 
 .rail {
@@ -34,7 +39,7 @@
   animation: rise .5s cubic-bezier(.2, .85, .2, 1) both;
 }
 
-.rnd { font-size: .72em; letter-spacing: .1em; color: var(--ink-3); }
+.rnd { font-size: .78em; letter-spacing: .08em; color: var(--ink-2); }
 
 .vbar {
   align-self: center;
@@ -45,7 +50,7 @@
 }
 
 .sc { display: inline-flex; align-items: baseline; gap: .28em; }
-.sc b { font-size: .6em; font-weight: 700; letter-spacing: .06em; }
+.sc b { font-size: .82em; font-weight: 700; letter-spacing: .06em; }
 .sc em { font-size: 1.5em; font-weight: 700; font-style: normal; line-height: 1; }
 .sc i {
   /* a hairline between the two scores; nudged up to sit on the middle of the
@@ -66,7 +71,7 @@
   min-width: 0;
 }
 .nm {
-  font-size: 1.4em;
+  font-size: 1.05em;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -.012em;
@@ -75,7 +80,7 @@
 }
 
 .clk { display: inline-flex; align-items: baseline; gap: .12em; color: var(--gold); }
-.clk .v { font-size: 2.15em; font-weight: 700; line-height: 1; }
+.clk .v { font-size: 1.5em; font-weight: 700; line-height: 1; }
 
 .rule { animation: fade .9s .1s ease both; }
 </style>

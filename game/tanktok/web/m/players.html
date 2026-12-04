@@ -9,33 +9,31 @@
 <style>
 /* PLAYERS — who is seated and what they hold, for both teams at once.
  *
- * The box never changes shape: rows are one fixed height and the list hangs
- * from the top, so two players and eight players look like the same object
- * with a different amount of ink. Eight is the budget; anything beyond it is
- * clipped, and the seat count in the column head says so.
+ * One box, four rows a side. Eight players is the budget: row height is set
+ * by the 27px name (1.26em = 34px), so four rows are 136px; the heads take
+ * 26 and the hairline 1, and the pane is 634 x 184 with 8px of air. Anything
+ * past four a side is clipped, and the seat count in the column head still
+ * says the true number, so a full team never looks like a short one.
  *
- * TWO BOXES, ONE PAGE. At 720 x 1280 the band has 107px under the game, which
- * is not enough for two 4-row columns at a legible size (measured: 12px). The
- * 634 wide band minus the 540 wide game leaves a 94 x 405 strip, so on a
- * tall box this page goes single-column: one team head, its rows, then the
- * other team, each row a name with the credits under it. That buys 405px of
- * height for 8 players (45px a row) at the cost of width: 81px of text, ~9
- * characters, so long handles ellipsize. On a wide box the original two-column
- * scoreboard stands. Same markup, same render, one media query.
+ * The strip beside the game was the wrong idea: at 94px wide (or even 240)
+ * a 27px mono name has 9 characters and the handle ellipsizes, which is how
+ * this pane ended up with 17px text in the first place. Eight legible rows
+ * need width, not height. Two 288px columns at 634 wide hold 12-13 characters
+ * a name with the credits inline; the long joke handle and Nocturne_42 fit.
  *
- * Credits are plain figures in the team's own colour, tabular so a column of
- * them lines up. The word "credits" appears once, in the head.
+ * Credits stay plain figures in the team's own colour, tabular so a column of
+ * them lines up. The word "credits" appears once, in the head, as a label.
  */
 .pane {
   --pc: #5ae6a0;
-  --u: clamp(13px, min(2.6vw, 8vh), 30px);
-  padding-top: .3em;
+  --u: clamp(27px, 4.26vw, 46px);
+  padding-top: .1em;
 }
 
 .cols {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  column-gap: min(5.5vw, 3em);
+  column-gap: min(5.5vw, 2.6em);
   align-items: start;
 }
 .col { --tc: var(--a); }
@@ -45,7 +43,7 @@
   display: flex;
   align-items: baseline;
   gap: .4em;
-  padding-bottom: .28em;
+  padding-bottom: .16em;
 }
 .head b { font-size: 1.05em; font-weight: 700; line-height: 1; color: var(--tc); }
 .head .count {
@@ -60,10 +58,10 @@
   height: var(--hair);
   background: var(--tc);
   opacity: .3;
-  margin-bottom: .5em;
+  margin-bottom: .3em;
 }
 
-.rows { display: grid; grid-auto-rows: 2.5em; }
+.rows { display: grid; grid-auto-rows: 1.26em; }
 .row {
   position: relative;
   display: grid;
@@ -91,8 +89,8 @@
   content: "";
   position: absolute;
   left: 0;
-  top: .45em;
-  bottom: .45em;
+  top: .3em;
+  bottom: .3em;
   width: var(--rule);
   background: var(--tc);
 }
@@ -103,33 +101,10 @@ body.first .row {
   animation-delay: calc(var(--i) * 35ms);
 }
 
-/* ---- tall box: the 94 x 405 strip beside the game ----------------------- */
-@media (max-aspect-ratio: 1/1) {
-  /* 3.2vh of 405 = 13px: measured against the 8-seat fixture, this is the
-     largest size that keeps 6 of 8 names whole (only the 40-character joke
-     handle and Nocturne_42 ellipsize). At 14px the third one goes. */
-  .pane { --u: clamp(12.5px, 3.2vh, 20px); padding-top: .2em; padding-inline: .35em; }
-  .cols {
-    grid-template-columns: 1fr;
-    row-gap: .9em;
-  }
-  /* 81px of text cannot hold "TEAM A ... 6 SEATED" on one line, and the
-     count sits directly above its own rows, so the words go and the
-     letters stay. The count drops to ink so it never reads as a score. */
-  .head { padding-bottom: .2em; }
-  .head .micro { display: none; }
-  .head .count b { color: var(--ink-3); }
-  .hair { margin-bottom: .3em; }
-  .rows { grid-auto-rows: auto; row-gap: .3em; }
-  .row {
-    grid-template-columns: 1fr;
-    gap: .06em;
-    padding-left: .5em;
-    padding-block: .1em;
-  }
-  .row .cr { font-size: .95em; }
-  .row.on::before { top: .2em; bottom: .2em; }
-}
+/* ---- one box, no fallbacks ----------------------------------------------
+   The page is drawn for 634 x 184. A narrower crop cannot hold eight names at
+   the floor, and shrinking the type to fit is the bug this revision removes,
+   so there is no second layout to rot: the page keeps its sizes and clips. */
 </style>
 </head>
 <body data-pane="players">
@@ -157,11 +132,10 @@ body.first .row {
 <script>
 (() => {
   const T = window.TankTok;
-  /* Eight seated is the budget: four a side. A ninth viewer is not dropped from
-     the match, only from this pane - the count in the team's head keeps saying
-     the true number, so a full team never looks like a short one. (The wide
-     layout fits four rows a column in 188px; the strip fits four a column in
-     405px. Same number, so the same cap serves both boxes.) */
+  /* Eight seated is the budget: four a side, four rows of 34px in a 184px box.
+     A ninth viewer is not dropped from the match, only from this pane - the
+     count in the team's head keeps saying the true number, so a full team
+     never looks like a short one. */
   const MAX = 4;
   const cols = [...document.querySelectorAll('.col')];
   let sig = '';

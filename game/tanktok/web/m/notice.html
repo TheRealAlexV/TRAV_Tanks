@@ -17,13 +17,13 @@
  * The tick on the left is the pane's only mark; it is the same 2px tick the
  * players list gives the player on the clock.
  *
- * 720 reference: 634 x 52 at the bottom of the safe band, under the ticker.
- * At 634 wide --u is 16.5px, so the sentence sits at 21px and one line plus
- * its tick fills 30 of the 52; the two-line clamp is the overflow guard for a
- * long handle, and it just about lands inside the slot. */
+ * 720 box: 634 x 44 at the bottom of the band, under the ticker. --u is 27,
+ * so the sentence is 27 and the handle inside it is 27 in the viewer's team
+ * colour. That holds ~36 characters on the line; the bridge keeps a notice
+ * under that, and a longer one clips rather than shrinking to fit. */
 .pane {
   --pc: #fae1d5;
-  --u: clamp(15px, min(2.6vw, 46vh), 40px);
+  --u: clamp(27px, 4.26vw, 46px);
   display: grid;
   align-items: center;
 }
@@ -44,7 +44,7 @@
 }
 
 .txt {
-  font-size: 1.3em;
+  font-size: 1em;
   font-weight: 600;
   line-height: 1.22;
   letter-spacing: -.006em;
@@ -52,7 +52,7 @@
   overflow: hidden;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 1;
 }
 .txt b { font-weight: 700; color: var(--ink); }
 .txt b.ta { color: var(--a-pale); }
