@@ -11,11 +11,15 @@
  * only heavy figures in the set. One line of type, no box: round, score, whose
  * turn, seconds left. The countdown is the underline: a 2px rule that drains
  * left to right under the whole line, so the clock is readable at a glance
- * without reading a digit. Designed for a 1080x260 crop and top-anchored, so it
- * sits at the top of whatever box the operator gives it. */
+ * without reading a digit.
+ *
+ * 720 reference: a 634 x 80 slot at the top of the safe band, or the 720 x 180
+ * crop. At 634 wide --u lands at 20px, which puts the clock at 43px - 23pt on
+ * a phone - and the whole line at ~56px tall, so it clears an 80px slot with
+ * air. Top-anchored: it sits at the top of whatever box the operator gives it. */
 .pane {
   --pc: #ffd15c;
-  --u: clamp(14px, min(3.6vw, 17vh), 54px);
+  --u: clamp(15px, min(3.2vw, 38vh), 44px);
   display: grid;
   align-content: start;
   gap: .3em;

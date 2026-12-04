@@ -116,10 +116,9 @@
       notice,
       layout: st.layout && typeof st.layout === 'object' ? st.layout : null,
       rules: st.rules && typeof st.rules === 'object' ? st.rules : null,
-      /* Three states, not two: true, false, and "the bridge said nothing".
-         The rules ticker is on unless something explicitly mutes it, so an
-         absent flag must not read as false. */
-      rulesOpen: st.rules_open == null ? null : st.rules_open === true,
+      /* Two states, not three: true, false, and "the bridge said nothing". The
+         ticker is on unless something explicitly mutes it, so an absent flag
+         must not read as false. There is no second rules view to open. */
       rulesTicker: st.rules_ticker == null ? null : st.rules_ticker === true,
     };
   }
@@ -188,7 +187,6 @@
         shells: SHELLS.map(([name, glyph, blurb]) => ({ name, glyph, blurb })),
       },
       notice: { text: '@MARCUS your Future Encounter is queued' },
-      rules_open: params.get('open') === '1',
       rules_ticker: params.get('open') !== '1',
     };
   }
@@ -231,15 +229,7 @@
       if (v.on) opts.render(m || {});
     }
 
-    let raf = 0;
-    addEventListener('resize', () => {
-      tagText(page);
-      /* CSS re-scales itself; only measured things (the rules scroll) need a
-         repaint, and it is debounced to a frame so an OBS resize cannot spin. */
-      if (!opts.measure) return;
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => { if (cur) opts.measure(cur); });
-    });
+    addEventListener('resize', tagText);
 
     setInterval(() => {
       if (!cur) return;

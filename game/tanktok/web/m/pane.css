@@ -13,13 +13,27 @@
  *   3. A rule (a 2px line) always means time, and always drains left to right:
  *      turn clock, shell-menu clock, ticker dwell. Nothing else gets a rule.
  *
- * Legibility over video comes from weight, size and one tight shadow recipe
- * (--ink-shadow, in em so it scales with the type). Contrast is ours to earn
- * because TikTok puts white text straight on the picture.
+ * THE SHEET
+ * Designed at 720 x 1280: the size V:Game:TankTok is bound to. (The plugin
+ * default is 1080 x 1920, and one sibling scene still says so; 720 wins here.)
+ * TikTok's chrome on that sheet, as percentages of the frame:
+ *   persistent top UI ends   12.7%  -> y 162.6   first clear row 163
+ *   chat starts              67.6%  -> y 865.3   growing upward
+ *   chat ceiling             59%    -> y 755.2   last usable row 755
+ *   side gutters             2% / 90% -> x 14.4 .. 648
+ * which leaves a safe band of 634 x 593 at (14, 163). Everything below is
+ * derived from that band; the pages read their own box, so the same files
+ * still work at 1080 wide, or in a 634 x 44 crop.
  *
- * Type scales off the browser-source box, never a fixed stage: every page is
- * 100vw x 100vh and its --u is a clamp() of vw and vh, so 720 and 1080 wide
- * both work and a 1080x260 crop is as valid as a 1080x1920 one.
+ * SIZING
+ * A pane's type is set by its box width - how much text has to fit on the
+ * line - with a height term as a cap, so a short crop cannot overflow. --u is
+ * the em every page scales from. The floors are the legibility limit at this
+ * sheet size: 15px of sheet is 8.1pt on a 390pt phone screen, 13px is 7pt.
+ *
+ * Legibility over live video comes from weight, size and one tight shadow
+ * recipe (--ink-shadow, in em so it scales with the type). Contrast is ours to
+ * earn because TikTok puts white text straight on the picture.
  */
 
 :root {
@@ -35,11 +49,10 @@
 
   --mono: "DejaVu Sans Mono", "Liberation Mono", Menlo, Consolas,
           "Courier New", monospace;
-  --sans: "Ubuntu Sans", "Ubuntu", "DejaVu Sans", "Segoe UI", system-ui,
-          sans-serif;
+  --sans: "Ubuntu Sans", "Ubuntu", system-ui, "DejaVu Sans", sans-serif;
 
-  /* Tight, no blur halo > .45em: reads as an outline at 20px and as a shadow
-     at 90px, without fogging the video behind it. */
+  /* Tight, no blur halo > .45em: reads as an outline at 14px and as a shadow
+     at 60px, without fogging the video behind it. */
   --ink-shadow: 0 .012em .02em rgba(2, 5, 9, .92),
                 0 .06em .14em rgba(2, 5, 9, .8),
                 0 .02em .45em rgba(2, 5, 9, .38);
@@ -142,28 +155,22 @@ body.is-layout > .pane {
   outline-offset: calc(-1 * var(--rule));
 }
 
+/* The tag is the one surface in the set, and it only exists in layout mode:
+   on air it is display:none, so it costs nothing. */
 .pane-tag {
   position: absolute;
-  bottom: 0;
   left: 0;
-  z-index: 9;
+  top: 0;
   display: none;
-  padding: .5em .7em .55em;
+  padding: .2em .45em .24em;
   font-family: var(--mono);
-  font-size: clamp(11px, 1.9vh, 26px);
+  font-size: clamp(12px, 1.9vh, 24px);
   font-weight: 700;
   line-height: 1;
-  letter-spacing: .1em;
+  letter-spacing: .12em;
   text-transform: uppercase;
-  color: #07100c;
-  background: var(--pc, var(--ink-2));  /* the one surface in the set */
+  color: #120c0a;
   text-shadow: none;
-  white-space: nowrap;
+  background: var(--pc, var(--ink-2));  /* the one surface in the set */
 }
 body.is-layout .pane-tag { display: block; }
-
-::-webkit-scrollbar { width: 0; height: 0; }
-
-@media (prefers-reduced-motion: reduce) {
-  * { animation: none !important; transition: none !important; }
-}

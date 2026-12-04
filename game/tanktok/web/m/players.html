@@ -9,17 +9,26 @@
 <style>
 /* PLAYERS — who is seated and what they hold, for both teams at once.
  *
- * The box never changes shape: rows are one fixed height (2.5em) and the list
- * hangs from the top, so two players and eight players look like the same
- * object with a different amount of ink. Eight is the budget; anything beyond
- * it is clipped, and the seat count in the column head says so.
+ * The box never changes shape: rows are one fixed height and the list hangs
+ * from the top, so two players and eight players look like the same object
+ * with a different amount of ink. Eight is the budget; anything beyond it is
+ * clipped, and the seat count in the column head says so.
  *
- * Credits are plain figures in the team's own colour, right-aligned and tabular
- * so a column of them lines up. The word "credits" appears once, in the head.
+ * TWO BOXES, ONE PAGE. At 720 x 1280 the band has 107px under the game, which
+ * is not enough for two 4-row columns at a legible size (measured: 12px). The
+ * 634 wide band minus the 540 wide game leaves a 94 x 405 strip, so on a
+ * tall box this page goes single-column: one team head, its rows, then the
+ * other team, each row a name with the credits under it. That buys 405px of
+ * height for 8 players (45px a row) at the cost of width: 81px of text, ~9
+ * characters, so long handles ellipsize. On a wide box the original two-column
+ * scoreboard stands. Same markup, same render, one media query.
+ *
+ * Credits are plain figures in the team's own colour, tabular so a column of
+ * them lines up. The word "credits" appears once, in the head.
  */
 .pane {
   --pc: #5ae6a0;
-  --u: clamp(10px, min(1.9vw, 4.2vh), 34px);
+  --u: clamp(13px, min(2.6vw, 8vh), 30px);
   padding-top: .3em;
 }
 
@@ -93,6 +102,34 @@ body.first .row {
   animation: rise .45s cubic-bezier(.2, .85, .2, 1) both;
   animation-delay: calc(var(--i) * 35ms);
 }
+
+/* ---- tall box: the 94 x 405 strip beside the game ----------------------- */
+@media (max-aspect-ratio: 1/1) {
+  /* 3.2vh of 405 = 13px: measured against the 8-seat fixture, this is the
+     largest size that keeps 6 of 8 names whole (only the 40-character joke
+     handle and Nocturne_42 ellipsize). At 14px the third one goes. */
+  .pane { --u: clamp(12.5px, 3.2vh, 20px); padding-top: .2em; padding-inline: .35em; }
+  .cols {
+    grid-template-columns: 1fr;
+    row-gap: .9em;
+  }
+  /* 81px of text cannot hold "TEAM A ... 6 SEATED" on one line, and the
+     count sits directly above its own rows, so the words go and the
+     letters stay. The count drops to ink so it never reads as a score. */
+  .head { padding-bottom: .2em; }
+  .head .micro { display: none; }
+  .head .count b { color: var(--ink-3); }
+  .hair { margin-bottom: .3em; }
+  .rows { grid-auto-rows: auto; row-gap: .3em; }
+  .row {
+    grid-template-columns: 1fr;
+    gap: .06em;
+    padding-left: .5em;
+    padding-block: .1em;
+  }
+  .row .cr { font-size: .95em; }
+  .row.on::before { top: .2em; bottom: .2em; }
+}
 </style>
 </head>
 <body data-pane="players">
@@ -120,7 +157,12 @@ body.first .row {
 <script>
 (() => {
   const T = window.TankTok;
-  const MAX = 8;
+  /* Eight seated is the budget: four a side. A ninth viewer is not dropped from
+     the match, only from this pane - the count in the team's head keeps saying
+     the true number, so a full team never looks like a short one. (The wide
+     layout fits four rows a column in 188px; the strip fits four a column in
+     405px. Same number, so the same cap serves both boxes.) */
+  const MAX = 4;
   const cols = [...document.querySelectorAll('.col')];
   let sig = '';
   let firstDone = false;
@@ -139,20 +181,22 @@ body.first .row {
       .join('|');
     if (next === sig) return;
     sig = next;
+
     if (!firstDone) {
       firstDone = true;
       document.body.classList.add('first');
       setTimeout(() => document.body.classList.remove('first'), 1100);
     }
+
     cols.forEach((col, t) => {
       const list = teams[t] || [];
       col.querySelector('[data-count]').textContent = String(list.length);
       col.querySelector('[data-rows]').innerHTML = list.slice(0, MAX)
         .map((p, i) => row(p, i)).join('');
+      /* An empty team is not a column with a head and nothing under it. */
+      col.style.display = list.length ? '' : 'none';
     });
   }
-
-  setTimeout(() => document.body.classList.remove('first'), 1100);
 
   T.boot('players', {
     has: (m) => !!(m && m.teams && (m.teams[0].length || m.teams[1].length)),

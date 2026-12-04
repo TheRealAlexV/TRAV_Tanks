@@ -17,10 +17,15 @@
  * The lattice is drawn with interior hairlines only, so the pad reads as a
  * keyboard and still has no fill. A 2px rule under the header is the menu
  * clock, same as the turn clock in the HUD.
- */
+ *
+ * 720 reference: the whole bottom band, 634 x 107, taken while a menu is open
+ * (the ticker and the notice step aside for twenty seconds). That is the tight
+ * box in the set: three rows in 74px, so a row is 24px and the name is 15px.
+ * It is the price of the 540 x 405 game; if the operator lets this source
+ * overlap the game's bottom edge at 634 x 180, rows double to 44px. */
 .pane {
   --pc: #ff965a;
-  --u: clamp(11px, min(1.9vw, 3.2vh), 34px);
+  --u: clamp(12px, min(2.6vw, 9vh), 34px);
   display: grid;
   grid-template-rows: auto auto 1fr;
   gap: .55em;
@@ -57,7 +62,7 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(3, 1fr);
+  grid-template-rows: repeat(3, minmax(0, 1fr));
   min-height: 0;
   animation: fade .5s .08s ease both;
 }
@@ -65,9 +70,9 @@
 .cell {
   display: flex;
   align-items: center;
-  gap: .5em;
+  gap: .45em;
   min-width: 0;
-  padding: .2em .6em;
+  padding: .1em .55em;
   border-top: var(--hair) solid var(--lat);
   border-left: var(--hair) solid var(--lat);
 }
@@ -81,9 +86,9 @@
   letter-spacing: 0;
 }
 .cell .t {
-  font-size: 1.42em;
+  font-size: 1.26em;
   font-weight: 700;
-  line-height: 1.04;
+  line-height: 1.02;
   letter-spacing: -.012em;
   text-transform: uppercase;
   overflow-wrap: anywhere;

@@ -7,30 +7,27 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* RULES — one page, two volumes.
+/* RULES — one line, one rule at a time.
  *
- * Ticker (idle): one rule at a time as a single line, kicker + fact, seven
- * seconds each, with the dwell drawn as the same 2px draining rule the HUD uses
- * for the turn clock. This is what sits on air while nothing is being asked.
+ * Kicker + fact, seven seconds each, numbered 01..10 so a viewer who catches
+ * "03 · YOUR TURN · 30 seconds" can ask for rule 03 in chat. The dwell is the
+ * same 2px draining rule the HUD uses for the turn clock: time is the only
+ * thing allowed a line.
  *
- * Scroll (on demand): every rule in one narrow column, in reading order, self-
- * scrolling at reading speed and looping after a hold.
+ * There is no second, longer presentation. A scrolling page was built and
+ * dropped: it needed 300px of height to be readable, the band under the game
+ * has 107px, and two volumes of the same text means two places to drift. One
+ * line, ten rules, seven seconds each: the whole set cycles in 70 seconds.
  *
- * Why they are these two and not a third thing: the ticker is the index and the
- * scroll is the page. Both read window.TANKTOK_RULES, both number the rules the
- * same way (01..10), and both put the kicker small and the fact large. A viewer
- * who catches "03 · YOUR TURN · 30 seconds" in the ticker finds rule 03 in the
- * scroll saying the same words, and the operator only maintains one copy of the
- * text. The ticker is time-boxed, the scroll is unbounded, which is exactly the
- * difference between an idle screen and someone who asked to read.
- */
+ * 720 reference: 634 x 44 at the bottom of the safe band. At 634 wide --u is
+ * 19.7px, so the fact sits at 29.6px and the line plus its rule is 32px, which
+ * leaves 12px of air in a 44px slot. The height term only bites in a crop
+ * shorter than that, where it keeps the line from overflowing. */
 .pane {
   --pc: #ff526c;
-  --u: clamp(14px, min(3.2vw, 14vh), 48px);
+  --u: clamp(16px, min(3.1vw, 48vh), 42px);
 }
-body.scroll .pane { --u: clamp(13px, min(2.05vw, 3.2vh), 34px); }
 
-/* ---- ticker ------------------------------------------------------------- */
 .tk {
   display: flex;
   align-items: baseline;
@@ -38,9 +35,17 @@ body.scroll .pane { --u: clamp(13px, min(2.05vw, 3.2vh), 34px); }
   padding-top: .12em;
   white-space: nowrap;
   min-width: 0;
+  animation: fade .5s ease both;
 }
 .tk .n { font-size: .7em; color: var(--ink-3); letter-spacing: .06em; }
-.tk .vbar { align-self: center; width: 1px; height: .8em; background: var(--ink-3); opacity: .55; }
+.tk .vbar {
+  align-self: center;
+  flex: 0 0 auto;
+  width: 1px;
+  height: .8em;
+  background: var(--ink-3);
+  opacity: .55;
+}
 .tk .kick { flex: 0 0 auto; }
 .tk .fact {
   font-size: 1.5em;
@@ -50,73 +55,13 @@ body.scroll .pane { --u: clamp(13px, min(2.05vw, 3.2vh), 34px); }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* The swap is a cross-fade of the words; the rule never fades, it restarts. */
 .tk.swap .fact, .tk.swap .kick, .tk.swap .n { opacity: 0; }
 .tk .fact, .tk .kick, .tk .n { transition: opacity .32s ease; }
-body.ticker .rule { margin-top: .5em; }
-body.ticker .rule > i { transition: width 7s linear; }
 
-/* ---- scroll ------------------------------------------------------------- */
-body.scroll .tk, body.scroll #dwell { display: none; }
-body.ticker .scr { display: none; }
-
-.scr {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-}
-.track {
-  width: min(100%, 34em);
-  padding: .1em 0 1.6em;
-  will-change: transform;
-}
-
-.sec { padding: 1.15em 0 1.25em; border-top: var(--hair) solid rgba(250, 225, 213, .15); }
-.sec:first-child { border-top: 0; padding-top: 0; }
-
-.sec .kick {
-  display: flex;
-  align-items: baseline;
-  gap: .55em;
-  font-family: var(--mono);
-  font-size: .4em;
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: .2em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
-.sec .kick .n { color: var(--ink-2); }
-
-.sec .fact {
-  margin-top: .35em;
-  font-size: 1.3em;
-  font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -.012em;
-  color: var(--ink);
-}
-
-.sec p {
-  margin: .5em 0 0;
-  font-size: 1em;
-  font-weight: 500;
-  line-height: 1.5;
-  letter-spacing: -.004em;
-  color: var(--ink-2);
-  max-width: 30em;
-}
-.sec p b { font-weight: 700; color: var(--ink); }
-
-.gram, .gift { display: grid; gap: .3em; margin-top: .65em; }
-.gram { grid-template-columns: auto 1fr; column-gap: 1.1em; }
-.gram .c { font-family: var(--mono); font-weight: 700; color: var(--ink); }
-.gram .s { color: var(--ink-3); }
-
-.gift { grid-template-columns: 1.1fr auto 1.4fr; column-gap: 1em; }
-.gift > div { display: contents; }
-.gift .gn { font-weight: 700; color: var(--ink); }
-.gift .gc { font-family: var(--mono); color: var(--ink-3); text-align: right; }
-.gift .gd { color: var(--ink-3); }
+.rule { margin-top: .5em; }
+.rule > i { transition: width 7s linear; }
 </style>
 </head>
 <body data-pane="rules">
@@ -128,9 +73,6 @@ body.ticker .scr { display: none; }
     <span class="fact" id="tfact">30 seconds</span>
   </div>
   <div class="rule" id="dwell"><i id="dwellFill"></i></div>
-  <div class="scr" id="scr">
-    <div class="track" id="track"></div>
-  </div>
 </div>
 <script src="/m/rules-data.js"></script>
 <script src="/m/mstate.js"></script>
@@ -140,147 +82,63 @@ body.ticker .scr { display: none; }
   const RULES = window.TANKTOK_RULES || [];
   const $ = (id) => document.getElementById(id);
   const tk = $('tk'), tn = $('tn'), tkick = $('tkick'), tfact = $('tfact');
-  const fill = $('dwellFill'), scr = $('scr'), track = $('track');
+  const fill = $('dwellFill');
 
-  const DWELL = 7000;
-  const SPEED = 26;            /* px per second, roughly 850 words a minute */
-  let mode = '', idx = 0, tickT0 = 0, scrollRAF = 0;
-  let phase = 'hold', phaseT0 = 0, y = 0, last = performance.now();
-
+  const DWELL = 7000;                       /* one rule per seven seconds */
   const items = RULES.map((r, i) => ({ ...r, n: T.pad2(i + 1) }));
 
-  /* ---- ticker ---- */
-  function tickRule(i) {
-    const r = items[i];
-    if (!r) return;
-    tk.classList.add('swap');
-    setTimeout(() => {
-      tn.textContent = r.n;
-      tkick.textContent = r.head;
-      tfact.textContent = r.fact;
-      tk.classList.remove('swap');
-    }, 320);
+  /* Start on rule 03 (?r=3) unless the operator asks for another: "your turn,
+     30 seconds" is the line that answers the question chat asks most. */
+  let idx = Math.max(0, Math.min(items.length - 1,
+    (Number(T.params.get('r')) || 3) - 1));
+  let timer = 0;
+  let running = false;   /* state frames arrive every second; the cycle does not
+                            restart on them, or the dwell would jitter forever */
+
+  function words(r) {
+    tn.textContent = r.n;
+    tkick.textContent = r.head;
+    tfact.textContent = r.fact;
+  }
+
+  function restartDwell() {
+    /* Refill at full width with no transition, then drain: the two frames let
+       the browser commit the 100% width before the 7s drain is armed. */
     fill.style.transition = 'none';
-    fill.style.width = '0%';
-    void fill.offsetWidth;
-    fill.style.transition = 'width ' + DWELL / 1000 + 's linear';
     fill.style.width = '100%';
-    tickT0 = performance.now();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      fill.style.transition = '';
+      fill.style.width = '0%';
+    }));
   }
 
-  function tickDriver() {
-    if (mode !== 'ticker' || !items.length) return;
-    if (performance.now() - tickT0 >= DWELL) {
+  function cycle() {
+    restartDwell();
+    tk.classList.add('swap');
+    setTimeout(() => { words(items[idx]); tk.classList.remove('swap'); }, 320);
+    timer = setTimeout(() => {
       idx = (idx + 1) % items.length;
-      tickRule(idx);
-    }
-  }
-
-  /* ---- scroll ---- */
-  function buildScroll() {
-    track.innerHTML = items.map((r) => {
-      let extra = '';
-      if (r.gram) {
-        extra += '<div class="gram">' + r.gram.map(([c, s]) =>
-          '<span class="c">' + T.esc(c) + '</span><span class="s">' + s + '</span>').join('') + '</div>';
-      }
-      if (r.gift) {
-        extra += '<div class="gift">' + r.gift.map(([g, c, d]) =>
-          '<div><span class="gn">' + T.esc(g) + '</span>'
-          + '<span class="gc">' + T.esc(c) + '</span>'
-          + '<span class="gd">' + d + '</span></div>').join('') + '</div>';
-      }
-      return '<section class="sec">'
-        + '<div class="kick"><span class="n">' + r.n + '</span>' + T.esc(r.head) + '</div>'
-        + '<div class="fact">' + T.esc(r.fact) + '</div>'
-        + (r.body ? '<p>' + r.body + '</p>' : '')
-        + extra + '</section>';
-    }).join('');
-  }
-
-  function scrollStep(now) {
-    scrollRAF = requestAnimationFrame(scrollStep);
-    const dt = Math.min(64, now - last);
-    last = now;
-    if (mode !== 'scroll') return;
-    const max = track.offsetHeight - scr.clientHeight;
-    if (max <= 8) {
-      track.style.transform = '';
-      return;
-    }
-    if (phase === 'hold') {
-      if (now - phaseT0 > 1700) { phase = 'run'; }
-    } else if (phase === 'run') {
-      y += dt * SPEED / 1000;
-      if (y >= max) {
-        y = max;
-        phase = 'end';
-        phaseT0 = now;
-        track.style.transition = 'opacity .7s ease 1.9s';
-        track.style.opacity = '0';
-      }
-      track.style.transform = 'translate3d(0,' + (-y).toFixed(1) + 'px,0)';
-    } else if (now - phaseT0 > 2900) {
-      y = 0;
-      phase = 'hold';
-      phaseT0 = now;
-      track.style.transition = 'none';
-      track.style.opacity = '1';
-      track.style.transform = 'translate3d(0,0,0)';
-    }
-  }
-
-  function resetScroll() {
-    cancelAnimationFrame(scrollRAF);
-    scrollRAF = 0;
-    y = 0;
-    phase = 'hold';
-    phaseT0 = performance.now();
-    last = performance.now();
-    track.style.transition = 'none';
-    track.style.opacity = '1';
-    track.style.transform = 'translate3d(0,0,0)';
-  }
-
-  let scrollBuilt = false;
-  function render(m) {
-    const open = !!(m.rulesOpen || (m.rules && m.rules.open));
-    const next = open ? 'scroll' : 'ticker';
-    document.body.classList.toggle('scroll', next === 'scroll');
-    document.body.classList.toggle('ticker', next === 'ticker');
-
-    if (next !== mode) {
-      mode = next;
-      if (mode === 'scroll') {
-        if (!scrollBuilt) { buildScroll(); scrollBuilt = true; }
-        resetScroll();
-        if (!scrollRAF) scrollRAF = requestAnimationFrame(scrollStep);
-      } else {
-        cancelAnimationFrame(scrollRAF);
-        scrollRAF = 0;
-        const r = Number(T.params.get('r')) || 3;
-        idx = Math.max(0, Math.min(items.length - 1, r - 1));
-        tickRule(idx);
-      }
-    }
+      cycle();
+    }, DWELL);
   }
 
   T.boot('rules', {
     /* The ticker is the idle presentation, so it is what this source shows
        unless something says otherwise: the operator adds the source when they
        want rules on screen, and a source that painted nothing until the bridge
-       sent a flag would be dead air. rules_open / rules.open switches to the
-       scroll; rules_ticker:false / rules.ticker:false mutes it; layout.panes
-       switches the whole pane off. */
+       sent a flag would be dead air. rules_ticker:false / rules.ticker:false
+       mutes it; layout.panes switches the whole pane off. */
     has: (m) => {
       const r = (m && m.rules) || {};
-      if (m && (m.rulesOpen || r.open)) return true;
-      return !(m && (m.rulesTicker === false || r.ticker === false));
+      if (m && (m.rulesTicker === false || r.ticker === false)) return false;
+      return items.length > 0;
     },
-    render,
-    tick: () => { if (mode === 'ticker') tickDriver(); },
-    /* the scroll depends on measured height, so a box resize restarts it */
-    measure: () => { if (mode === 'scroll') resetScroll(); },
+    render() {
+      if (running) return;
+      running = true;
+      words(items[idx]);
+      cycle();
+    },
   });
 })();
 </script>

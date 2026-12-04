@@ -14,12 +14,16 @@
  * in a moving chat. The handle is matched against the roster, so the colour is
  * a fact, not decoration. Everything else stays in one weight of off-white.
  *
- * The gold tick on the left is the pane's only mark; it is the same 2px tick
- * the players list gives the player on the clock.
- */
+ * The tick on the left is the pane's only mark; it is the same 2px tick the
+ * players list gives the player on the clock.
+ *
+ * 720 reference: 634 x 52 at the bottom of the safe band, under the ticker.
+ * At 634 wide --u is 16.5px, so the sentence sits at 21px and one line plus
+ * its tick fills 30 of the 52; the two-line clamp is the overflow guard for a
+ * long handle, and it just about lands inside the slot. */
 .pane {
   --pc: #fae1d5;
-  --u: clamp(14px, min(3.2vw, 13vh), 48px);
+  --u: clamp(15px, min(2.6vw, 46vh), 40px);
   display: grid;
   align-items: center;
 }
