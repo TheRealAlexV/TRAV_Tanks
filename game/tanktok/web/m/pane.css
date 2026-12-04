@@ -1,15 +1,16 @@
 /* tanktok · portrait panes (web/m)
  *
- * Five OBS browser sources, one skin: hud 634x40 (score line), players 634x144
- * (roster), rules 634x44 (ticker), notice 634x44 (the one line a viewer is
- * told something on), shells 634x184 (the picker, which takes the hud+players
- * block while it is open). They sit flush, under a game fixed at 544x320:
+ * Five OBS browser sources, one skin. The field takes the top of the band and
+ * draws no text, so every reading lives below it:
  *
- *   game    544x320  (14,163)   1:1, never scaled, nothing over it
- *   hud     634x40   (14,483)   round, score, turn, clock, 2px rule
- *   players 634x144  (14,523)   2 columns x 4 rows of 30.25
- *   rules   634x44   (14,667)   rule n, kicker, fact, 2px dwell
- *   notice  634x44   (14,711)   handle + sentence
+ *   game    634x356  (14,163)   720x396 art at band width, letterboxed, pure art
+ *   hud     634x40   (14,519)   round, score, turn, wind, clock, 2px rule
+ *   players 634x144  (14,563)   2 columns x 4 rows of 30.25
+ *   rules   634x44   (14,711)   rule n, kicker, fact, 2px dwell
+ *   notice  634x44   (14,475)   the only pane over the field, and only while
+ *                               it has something to say: one line on the
+ *                               ground band, zero pixels the rest of the time
+ *   shells  634x188  (14,519)   the picker, in the hud+players block
  *
  * It reads as the same object as the game: the palette is sampled from the
  * live panel, and every figure is the same mono the in-game HUD uses.
@@ -198,3 +199,15 @@ body.is-layout > .pane {
   background: var(--pc, var(--ink-2));  /* the one surface in the set */
 }
 body.is-layout .pane-tag { display: block; }
+
+/* Entrances are decoration. A viewer who asks for less motion gets none, and a
+   still of the set is taken with the same preference so nothing is captured
+   mid-fade. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-delay: 0s !important;
+    transition-duration: .001ms !important;
+    transition-delay: 0s !important;
+  }
+}

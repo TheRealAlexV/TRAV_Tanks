@@ -56,6 +56,9 @@
   gap: .35em;
 }
 .head .count b { font-size: .74em; color: var(--tc); }
+/* The tank's health, not a player's: three points is the whole game, so it
+   belongs on the team line, next to the letter, where a viewer looks first. */
+.head .hp { font-size: .74em; font-weight: 700; line-height: 1; color: var(--ink-2); }
 
 .hair {
   height: 1px;
@@ -115,7 +118,7 @@ body.first .row {
   <div class="cols">
     <section class="col a" data-team="0">
       <div class="head">
-        <span class="micro">TEAM</span><b class="ta">A</b>
+        <span class="micro">TEAM</span><b class="ta">A</b><span class="hp fig" data-hp>3/3</span>
         <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
       </div>
       <div class="hair"></div>
@@ -123,7 +126,7 @@ body.first .row {
     </section>
     <section class="col b" data-team="1">
       <div class="head">
-        <span class="micro">TEAM</span><b class="tb">B</b>
+        <span class="micro">TEAM</span><b class="tb">B</b><span class="hp fig" data-hp>3/3</span>
         <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
       </div>
       <div class="hair"></div>
@@ -154,8 +157,9 @@ body.first .row {
 
   function render(m) {
     const teams = (m && m.teams) || [[], []];
+    const hearts = (m && m.hearts) || [[0, 0], [0, 0]];
     const next = teams.map((t) => t.map((p) => p.name + p.credits + (p.up ? 1 : 0)).join(','))
-      .join('|');
+      .join('|') + '#' + hearts.map((h) => h.join('/')).join('|');
     if (next === sig) return;
     sig = next;
 
@@ -167,6 +171,10 @@ body.first .row {
 
     cols.forEach((col, t) => {
       const list = teams[t] || [];
+      const hp = hearts[t] || [0, 0];
+      const hpEl = col.querySelector('[data-hp]');
+      hpEl.textContent = hp[1] ? hp[0] + '/' + hp[1] : '';
+      hpEl.style.display = hp[1] ? '' : 'none';
       col.querySelector('[data-count]').textContent = String(list.length);
       col.querySelector('[data-rows]').innerHTML = list.slice(0, MAX)
         .map((p, i) => row(p, i)).join('');

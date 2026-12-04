@@ -45,6 +45,7 @@
     return {
       name: String(v.name || v.nickname || 'VIEWER'),
       credits: clamp(Number(v.credits || 0) | 0, 0, 10),
+      coins: Math.max(0, Number(v.coins != null ? v.coins : v.wallet) || 0),
       follower: !!(v.follower || v.is_follower),
       bot: !!(v.bot || v.is_bot),
       team, seat: Number(v.seat || i + 1),
@@ -84,6 +85,30 @@
       return tk ? [Number(tk.hp) || 0, Number(tk.max_hp) || 3] : [0, 0];
     });
 
+    /* Wind is signed: positive pushes right. Absent is not calm - it is
+       unknown, and the HUD hides the token rather than claiming a still day. */
+    /* The shell loaded for this turn. A bare number is accepted so a bridge
+       that only knows the index still reaches the panes. */
+    const shraw = st.selected_shell != null ? st.selected_shell : st.shell;
+    const selectedShell = shraw == null ? null
+      : typeof shraw === 'object'
+        ? { n: Number(shraw.n != null ? shraw.n : shraw.index) || 0, name: String(shraw.name || '') }
+        : { n: Number(shraw) || 0, name: '' };
+
+    const wraw = st.wind != null ? st.wind : st.wind_force;
+    const wind = wraw == null || !Number.isFinite(Number(wraw)) ? null : Number(wraw);
+
+    /* A banner is the game shouting one thing for a moment ("TARGET
+       DESTROYED"). It is not state, so it carries its own text and team. */
+    const evraw = st.event || st.banner || null;
+    const event = !evraw ? null
+      : typeof evraw === 'object' ? {
+        text: String(evraw.text || ''), team: evraw.team,
+        kind: String(evraw.kind || 'banner'), id: evraw.id != null ? String(evraw.id) : '',
+        ms: Number(evraw.ms) || 0,
+      }
+        : { text: String(evraw), team: null, kind: 'banner', id: '', ms: 0 };
+
     const serverMs = serverNow(st);
     const synced = sync.offset != null && typeof st.now === 'number';
     const endsAt = synced && typeof st.turn_ends_at === 'number' ? st.turn_ends_at : null;
@@ -111,6 +136,10 @@
       teams,
       current,
       hearts,
+      wind,
+      event,
+      selectedShell,
+      map: st.map ? String(st.map) : null,
       clock: { seconds: seconds == null ? null : clamp(seconds, 0, 60), total, endsAt },
       shellMenu: st.shell_menu || st.shellMenu || null,
       notice,
@@ -165,21 +194,38 @@
 
   function demoState() {
     const n = clamp(Number(params.get('n')) || 6, 1, 8);
+    const solo = params.get('solo');
     const viewers = [];
     for (const team of [0, 1]) {
       FIXTURE[team].slice(0, n).forEach(([name, credits], i) => {
-        viewers.push({ name, credits, team, seat: i + 1 });
+        viewers.push({ name, credits, coins: 40 + credits * 24 + i * 7, team, seat: i + 1,
+          bot: params.get('bot') === '1' && team === 0 && i === 0 });
       });
     }
     const me = viewers[0];
+
+    /* A demo event, so every kind the notice line can take has a still. */
+    const ev = params.get('event') || solo;
+    const event = ev === 'hit'
+      ? { text: 'DIRECT HIT \u00b7 MARCUS \u22121', team: 0, kind: 'hit', id: 'h7', ms: 1400 }
+      : ev === 'banner'
+        ? { text: 'TARGET DESTROYED', team: 0, kind: 'banner', id: 'b3' }
+        : { text: 'ROUND 4 \u00b7 CRATER RUN', team: null, kind: 'intro', id: 'i4', ms: 3000 };
+
     return {
       round: 3,
       wins: [2, 1],
       mode: 'two teams',
       phase: params.get('phase') || 'aiming',
       viewers,
-      turn_viewer: { name: me.name, team: 0, credits: me.credits },
+      turn_viewer: { name: me.name, team: 0, credits: me.credits, bot: me.bot },
       turn_seconds: 24,
+      wind: params.get('wind') === 'none' ? null : Number(params.get('wind') || 2),
+      /* ?solo=<kind> leaves one source standing, so a still of the notice line
+         shows the line it is meant to show. */
+      event: !solo || solo === 'hit' || solo === 'banner' || solo === 'intro' ? event : null,
+      selected_shell: !solo || solo === 'shell' ? { n: 6, name: 'FOXFIRE' } : null,
+      map: !solo || solo === 'intro' ? 'CRATER RUN' : null,
       turn_total: 30,
       tanks: [{ team: 0, hp: 3, max_hp: 3 }, { team: 1, hp: 2, max_hp: 3 }],
       /* A demo frame is live play unless the caller asks for the picker, so
@@ -189,7 +235,7 @@
         gifter: 'MARCUS', team: 0, seconds: 18, total: 20, page: 1,
         shells: SHELLS.map(([name, glyph, blurb]) => ({ name, glyph, blurb })),
       } : null,
-      notice: { text: '@MARCUS your Future Encounter is queued' },
+      notice: !solo || solo === 'notice' ? { text: '@MARCUS your Future Encounter is queued' } : null,
       rules_ticker: params.get('open') !== '1',
     };
   }

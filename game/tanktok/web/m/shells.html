@@ -24,12 +24,12 @@
  * and still has no fill. A 2px rule under the header is the menu clock, same
  * as the turn clock in the HUD.
  *
- * 720 box: 634 x 184 at (14, 483) - the hud and players block, exactly. Those
+ * 720 box: 634 x 188 at (14, 519) - the hud and players block, exactly. Those
  * two hide while a menu is open (both pages read shell_menu), so the picker and
  * the roster never interleave white text, the picker never touches the field
- * (it starts where the field ends), and the rules line and the notice stay
- * running underneath it. Five rows of 28.8 carry a 27px name and a 20px number;
- * the head is a 20px bold gifter and the same 2px menu clock. */
+ * (it starts where the field ends), and the rules line stays running under it.
+ * Five rows of 30.2 carry a 27px name and a 20px number; the head is a 20px
+ * bold gifter and the same 2px menu clock. */
 .pane {
   --pc: #ff965a;
   --u: clamp(27px, 4.26vw, 46px);
@@ -88,6 +88,30 @@
 .cell:nth-child(3n + 1) { border-left: 0; }
 .cell:nth-child(-n + 3) { border-top: 0; }
 
+/* The wallet is only worth a slot here: the picker is the one place a viewer
+   spends, and the same number in a steady pane would cost 110px for a fact
+   that matters once every few minutes. */
+.coins {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .22em;
+  margin-right: .6em;
+}
+.coins .micro { font-weight: 700; color: var(--ink-3); }
+.coins b { font-size: .74em; font-weight: 700; color: var(--ink-2); }
+
+/* The shell already loaded for this turn, marked the way a turn is marked in
+   the roster: a 2px tick, no fill. */
+.cell.on::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: .16em;
+  bottom: .16em;
+  width: 2px;
+  background: var(--ink);
+}
+.cell { position: relative; }
 .cell .n {
   flex: 0 0 auto;
   font-size: .74em;
@@ -109,6 +133,7 @@
   <div class="head">
     <span class="gifter" id="gifter">MARCUS</span>
     <span class="micro loads">LOADS TEAM <b class="ta" id="team">A</b></span>
+    <span class="coins"><span class="micro">WALLET</span><b class="fig" id="coins">0</b></span>
     <span class="clk"><span class="fig v" id="sec">18</span></span>
   </div>
   <div class="rule" id="menuRule"><i id="fill"></i></div>
@@ -144,14 +169,23 @@
   function render(m) {
     const s = menuOf(m);
     if (!s) { drawn = ''; return; }
-    if (s.menu.gifter !== drawn) {
-      drawn = s.menu.gifter;
-      gifter.textContent = s.menu.gifter || '';
+    const gname = String(s.menu.gifter || '');
+    const who = (m.teams || []).reduce((a, t) => a.concat(t), []).find((p) => p.name === gname);
+    const wallet = who ? String(who.coins) : '';
+    const sel = m.selectedShell ? Number(m.selectedShell.n) || 0 : 0;
+    const sig = gname + '|' + wallet + '|' + sel;
+    if (sig !== drawn) {
+      drawn = sig;
+      gifter.textContent = gname;
       team.textContent = Number(s.menu.team) === 1 ? 'B' : 'A';
       team.className = Number(s.menu.team) === 1 ? 'tb' : 'ta';
+      coins.textContent = wallet;
+      coins.style.display = wallet ? '' : 'none';
+      coins.previousElementSibling.style.display = wallet ? '' : 'none';
       grid.innerHTML = s.shells.map((sh, i) => {
         const name = Array.isArray(sh) ? sh[0] : sh.name;
-        return '<div class="cell"><span class="n fig">' + T.pad2(i + 1) + '</span>'
+        const on = sel === i + 1 ? ' on' : '';
+        return '<div class="cell' + on + '"><span class="n fig">' + T.pad2(i + 1) + '</span>'
           + '<span class="t">' + T.esc(name || '') + '</span></div>';
       }).join('');
     }

@@ -7,8 +7,8 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* HUD — one line: round, score, whose turn, clock. 634 x 40 at (14, 483),
- * directly under the 544 x 320 field.
+/* HUD — one line: round, score, whose turn, wind, clock. 634 x 40 at (14, 519),
+ * directly under the 634 x 356 field.
  *
  * Forty pixels is one line of 40px figures and nothing else: the 2px rule is
  * the line's underline and the pane's bottom edge, so there is no padding
@@ -17,10 +17,19 @@
  * so the small labels sit on the digits' feet instead of dragging the line box
  * taller than the box.
  *
- * 720 sizes: round, score and clock 40 (1.48em, cap 30); the turn name 27
- * (1em); the phase and the team letters 20 (.74em). The score is the widest
- * thing on the line and it is left of the turn, so a long name eats the air
- * before it eats a figure. */
+ * Wind rides here because the field draws no text any more and wind is the one
+ * number that changes every shot for everyone: WIND >>2 at 27 bold, read left
+ * to right as "this way, this much". Absent wind hides the token; zero reads
+ * "--", so a still day and a silent bridge never look the same.
+ *
+ * Nothing momentary lives here. Banners, hits, the round intro and the shell
+ * announcement are the notice line's business: one owner, one queue, and this
+ * line keeps saying who is up and how long they have.
+ *
+ * 720 sizes: round, score and clock 40 (1.48em, cap 30); the turn name, the
+ * wind value and a banner 27 (1em); the phase, the WIND label and the team
+ * letters 20 (.74em). The score sits left of the turn, so a long name eats the
+ * air before it eats a figure. */
 .pane {
   --pc: #ffd15c;
   --u: clamp(27px, 4.26vw, 46px);
@@ -88,6 +97,20 @@
   text-overflow: ellipsis;
 }
 
+.wind {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .22em;
+}
+.wind .micro { font-weight: 700; color: var(--ink-3); }
+.wind .wv {
+  font-size: 1em;
+  font-weight: 700;
+  line-height: .9;
+  letter-spacing: .02em;
+  color: var(--ink-2);
+}
+
 .clk { display: inline-flex; align-items: baseline; color: var(--gold); }
 .clk .v { font-size: 1.48em; font-weight: 700; line-height: .9; }
 
@@ -112,6 +135,10 @@
       <span class="micro" id="ph">AIMING</span>
       <span class="nm" id="nm">VESPER</span>
     </span>
+    <span class="wind" id="wind">
+      <span class="micro">WIND</span>
+      <span class="wv fig" id="wv">&gt;&gt;2</span>
+    </span>
     <span class="clk" id="clk"><span class="fig v" id="sec">24</span></span>
   </div>
   <div class="rule" id="clockRule"><i id="fill"></i></div>
@@ -123,6 +150,7 @@
   const $ = (id) => document.getElementById(id);
   const rnd = $('rnd'), vbar = $('vbar'), who = $('who'), nm = $('nm'), ph = $('ph');
   const clk = $('clk'), sec = $('sec'), fill = $('fill'), rule = $('clockRule');
+  const wind = $('wind'), wv = $('wv');
 
   function setClock(m) {
     const s = T.secsLeft(m);
@@ -137,6 +165,19 @@
     const total = m.clock.total || 30;
     fill.style.width = (Math.max(0, Math.min(1, s / total)) * 100).toFixed(2) + '%';
     rule.classList.toggle('low', s <= 5);
+  }
+
+  function setWind(m) {
+    const w = m.wind;
+    if (w == null || !Number.isFinite(Number(w))) {
+      wind.style.display = 'none';
+      return;
+    }
+    const n = Number(w);
+    wind.style.display = '';
+    /* Two chevrons, not an arrow glyph: the mono has no reliable arrow and the
+       sign alone never says which way the shell will drift. */
+    wv.textContent = n === 0 ? '--' : (n > 0 ? '>>' + n : '<<' + Math.abs(n));
   }
 
   T.boot('hud', {
@@ -167,11 +208,18 @@
         nm.textContent = c.name;
         nm.className = 'nm ' + (c.team === 1 ? 'tb' : 'ta');
         nm.style.display = '';
-        ph.textContent = label;
+        /* AIMING is the default and needs no word: the slot only spends its
+           84px when the turn is doing something else, or when the hand on the
+           gun is a bot's. Banners do not come here; the notice line owns
+           everything momentary. */
+        const word = label === 'AIMING' ? (c.bot ? 'AI' : '') : label;
+        ph.textContent = word;
+        ph.style.display = word ? '' : 'none';
         who.style.display = '';
       } else if (stopped) {
         nm.textContent = '';
         nm.style.display = 'none';
+        ph.style.display = '';
         ph.textContent = label;
         who.style.display = '';
       } else {
@@ -179,6 +227,7 @@
       }
 
       setClock(m);
+      setWind(m);
     },
     tick: setClock,
   });
