@@ -66,15 +66,22 @@ the old socket.
 
 - Steering is gated by `_may_control`: `operator` or `bridge` only
   (`wsserver.py:1309-1315,1245-1252`).
+- A **viewer socket is read-only.** It may receive frames and request `state`,
+  but it cannot send `aim`/`power`/`fire`/`unseat`, publish `overlay`/`effect`,
+  or issue operator or ledger verbs. Steering therefore always comes from an
+  `operator` or `bridge` socket; chat-driven steering reaches the game through
+  the bridge, which sends these commands on the seated player's behalf.
 - `overlay` and `effect` are the only two operator commands a bridge may send;
   every other operator verb is operator-only (`wsserver.py:1227-1233`).
 - Ledger commands are accepted from an operator and relayed to the bridge; a
   viewer sending one gets the same refusal path as any operator command.
 - `takeover <i>` locks one tank to the operator socket that set it
   (`wsserver.py:1377-1384`). While set:
-  - a non-operator socket is refused with `"takeover"` (`wsserver.py:1624-1627`);
-  - an operator steering a different tank is refused with `"takeover-other"`
-    (`wsserver.py:1628-1630`);
+  - a non-operator socket is **logged** as `"takeover"` (`wsserver.py:1626-1627`);
+    the client never receives that word: its ack is one of the wire reasons in
+    §7;
+  - an operator steering a different tank is **logged** as `"takeover-other"`
+    (`wsserver.py:1628-1630`); again the ack is a wire reason, not this string;
   - `takeover` is cleared by `release`, by a mode switch
     (`wsserver.py:1510-1511`), and by the start of any new match
     (`wsserver.py:469-475`).
@@ -198,11 +205,17 @@ drops that client only (`wsserver.py:1205-1211`).
 - `aim` stores the angle and keeps the stored power; `power` keeps the angle
   (`protocol.py:37-39`). The server keeps the last accepted pair per tank
   (`wsserver.py:1644-1650`).
-- Angle is clamped to `2..178`, power to `1..100`, in the panel layer
-  (`wsserver.py:1645-1650`). The chat grammar uses `10..100` power
-  (`operator.py:39-40`); the raw command is wider.
-- `nonce` is optional and ignored by the server; it exists for client-side
-  correlation (`protocol.py:39`, `bridge/turn.mjs:452-454`).
+- Angle is **clamped**, not refused: the server pins `a` to `2..178` and `p` to
+  `1..100` (`_clamp`, `wsserver.py:1646-1647,1662-1668`). An out-of-range value
+  is accepted, clamped, and reported in the following state frames; the reply
+  is `{ok:true}`. A client should expect a clamped accept, never an error. The
+  chat grammar uses `10..100` power (`operator.py:39-40`); the raw command is
+  wider.
+- `nonce` is **optional and advisory, reserved for client use**. `protocol.py:39`
+  marks it optional and `_control` never reads it, so the server accepts a
+  missing or non-string nonce. It is not a replay guard, idempotency key or
+  duplicate-shot defence; do not build protection on it. It exists for
+  client-side correlation only (`protocol.py:39`, `bridge/turn.mjs:452-454`).
 - A steering command is **not queued**. It succeeds only while the named tank is
   the current tank and the phase is `AIMING` (`wsserver.py:1634-1642`).
 - Accepted steering benches that tank's bot for the rest of the turn
@@ -278,7 +291,11 @@ the relay fails immediately with `{"ok":false,"reason":"no-bridge","cmd":...}`.
 ### 6.1 Seat a player, then fire at 45° / 70 power
 
 Connect to `ws://<host>:8090/game` and authenticate as operator. Every frame
-below is text; the replies are text JSON unless noted.
+below is text; the replies are text JSON unless noted. The socket doing the
+steering is the **operator**, acting for the seated viewer whose tank is on
+turn. That player's own socket is a read-only viewer (§2) and cannot send the
+steering frames below; in chat-driven play the **bridge** is the socket that
+translates a viewer's chat into these `aim`/`power`/`fire` commands.
 
 ```json
 → {"t":"auth","token":"dev"}
@@ -304,9 +321,12 @@ values are `0` for team A and `1` for team B.
 ← {"ok":true,"cmd":"fire","i":0}
 ```
 
-If any of the three returns `ok:false`, the reply names why. `not-aiming`
-means the phase is not `AIMING`; `not-your-turn` means it is `AIMING` on a
-different tank; `takeover` means an operator holds that tank.
+If any of the three returns `ok:false`, `reason` is one of the wire values in
+§7: `paused` (the match is not stepping), `finished` (the match is over),
+`not-aiming` (the phase is not `AIMING`) or `not-your-turn` (the phase is
+`AIMING` on a different tank). `takeover` is **not** a wire reason; the internal
+takeover check only writes the server log, and the client still gets one of
+those four (§7).
 
 ### 6.2 Open a shell picker and load a shell
 
@@ -348,21 +368,19 @@ A refusal is a text JSON object. Steering refusals also carry the game's own
 `phase` and `turn` so the caller can compare them with its last state frame
 (`wsserver.py:1544-1567`).
 
+### 7.1 Reasons that reach a client
+
+These are the only values a socket can receive as `reason`:
+
 | `reason` | Where | Meaning |
 |---|---|---|
 | `refused-role` | `aim`/`power`/`fire`/`unseat` from a viewer; `control_result` from a non-bridge (`wsserver.py:1221-1222,1248-1251,1265-1267`) | the socket has no role that may do this |
 | `refused-auth` | operator verb from a non-operator (`wsserver.py:1231-1232`) | not the operator |
 | `no-bridge` | relayed ledger command (`wsserver.py:1323-1324`) | no bridge socket is connected |
-| `paused` | steering while paused (`wsserver.py:1558-1559`) | the match is not stepping |
-| `finished` | steering after the match (`wsserver.py:1560-1561`) | match is over |
-| `not-aiming` | steering (`wsserver.py:1562-1563`) | phase is not `AIMING` |
+| `paused` | steering refusal summary (`wsserver.py:1558-1559`) | the match is not stepping |
+| `finished` | steering refusal summary (`wsserver.py:1560-1561`) | match is over |
+| `not-aiming` | steering refusal summary (`wsserver.py:1562-1563`) | phase is not `AIMING` |
 | `not-your-turn` | steering refusal summary (`wsserver.py:1564-1565`) | phase is `AIMING` on another tank |
-| `bad-index` | `_control` (`wsserver.py:1618-1620`) | `i` is missing or not an int |
-| `takeover` | steering by a non-operator while taken over (`wsserver.py:1624-1627`) | an operator holds that tank |
-| `takeover-other` | operator steering a different tank during takeover (`wsserver.py:1628-1630`) | the takeover names another index |
-| `no-battle` | steering (`wsserver.py:1632-1633`) | no battle scene is live |
-| `not-remote` | steering (`wsserver.py:1639-1641`) | the game does not treat that tank as externally driven |
-| `error: <msg>` | steering (`wsserver.py:1642`) | the game raised while checking control |
 | `bad-args` | `takeover`, `inject`, `layout`, `effect` (`wsserver.py:1379-1380,1477-1480,1408-1426,1516-1528`) | missing or wrong-typed field |
 | `bad-text` | `inject` (`wsserver.py:1476-1477`) | the chat text parsed to nothing |
 | `bad-mode` | `mode` (`wsserver.py:1502-1503`) | value is not `single` or `two` |
@@ -372,6 +390,32 @@ A refusal is a text JSON object. Steering refusals also carry the game's own
 | `unknown-kind: <k>` | `effect` (`wsserver.py:1541-1542`) | effect kind is not `heal`, `shell` or `special` |
 | `no-scene` / `finished` / `no-tank` / `destroyed` / `full` / `bad-amount` / `unknown-key` | effect replies (`effects.py:104-155`) | the game refused the effect; see §4 |
 | `missing user` / `unknown user` / `unknown scope <s>` | bridge `detail.reason` (`bridge/index.mjs:371-407`) | ledger command had no user or a bad reset scope |
+
+For a failed `aim`/`power`/`fire`, the ack is built by `_control_refusal` from
+the game state (`wsserver.py:1544-1567,1257-1263`) and is always one of
+`paused`, `finished`, `not-aiming` or `not-your-turn` (or `refused-role` when
+the role gate rejects the socket first). It does not echo the internal reason
+that `_control` logged; do not expect a one-to-one mapping.
+
+### 7.2 Server-log-only steering reasons
+
+`_control` reports its own reason through `_refuse_control`, which writes to
+the server log (`wsserver.py:1590-1615`). These strings never appear in a
+client ack:
+
+| Log `reason` | Where |
+|---|---|
+| `bad-index` | `i` is missing or not an int (`wsserver.py:1620-1621`) |
+| `takeover` | steering by a non-operator while an operator holds that tank (`wsserver.py:1626-1627`) |
+| `takeover-other` | operator steering a different tank during takeover (`wsserver.py:1628-1630`) |
+| `no-battle` | no battle scene is live (`wsserver.py:1632-1633`) |
+| `not-remote` | the game does not treat that tank as externally driven (`wsserver.py:1641-1642`) |
+| `error: <msg>` | the game raised while checking control (`wsserver.py:1643`) |
+
+The mapping above is why the wire and the log can disagree: a missing `i`
+logs `bad-index` but the ack is whatever `_control_refusal` computes from the
+state, and an `i` for the wrong tank logs `not-aiming` while the ack is
+`not-your-turn`.
 
 A malformed JSON frame, invalid UTF-8, or a frame over 64 KiB drops the client
 (`wsserver.py:1205-1211`, `protocol.py:65-95`); it is not a cited refusal.
@@ -396,3 +440,27 @@ A malformed JSON frame, invalid UTF-8, or a frame over 64 KiB drops the client
 - **`takeover` is not per-socket except for the owner check on steering.** The
   owner socket is stored (`wsserver.py:1382`) but `release` from any operator
   clears it (`wsserver.py:1385-1388`).
+
+## 9. Contract tests
+
+`tests/m20_control_api.py` pins the semantics above against a real server on a
+throwaway port and the real Node bridge. It covers, as separate PASS/FAIL lines:
+
+- auth before `auth` and after a wrong token is refused without touching state;
+- a viewer's ledger verbs are refused, a bridge cannot `seat`, an operator
+  `seat` reaches the bridge and the roster;
+- only `operator`/`bridge` steer; the seated player's turn is driven by the
+  operator/bridge on their behalf, never by a viewer socket;
+- an out-of-range `aim` is **clamped to 2..178** and accepted, and `fire`
+  ignores `nonce`;
+- a real steering refusal (`paused`) is reported as `paused` on the wire and
+  leaves the match running;
+- `effect kind=shell`, `layout` merge/refusal, and the 120x33 / 120x27 frame
+  headers.
+
+Run it before changing any of these semantics; a change to a refusal verb,
+role gating, the clamp or nonce handling fails loudly:
+
+```
+timeout 120 python3 tests/m20_control_api.py < /dev/null
+```
