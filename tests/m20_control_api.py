@@ -265,6 +265,22 @@ def run_control_harness() -> None:
         state = wait_phase(bridge, {"AIMING"}, timeout=15)
         index = state["turn"]
         round_at = state["round"]
+        # The frame carries the live aim/power from the same slot fire resolves.
+        bridge.send_json({"t": "aim", "i": index, "a": 45})
+        bridge.send_json({"t": "power", "i": index, "p": 70})
+        recv_acks(bridge, 2)
+        state = wait_state(bridge,
+                           lambda s: s.get("aim") == 45 and s.get("power") == 70,
+                           timeout=6, what="aim/power in a frame")
+        check("the frame carries the live aim and power (45/70)",
+              state.get("aim") == 45 and state.get("power") == 70,
+              repr((state.get("aim"), state.get("power"))))
+        bridge.send_json({"t": "aim", "i": index, "a": 999})
+        recv_acks(bridge, 1)
+        state = wait_state(bridge, lambda s: s.get("aim") == 178,
+                           timeout=6, what="the clamped aim in a frame")
+        check("the frame reports the clamped aim (178)",
+              state.get("aim") == 178, repr(state.get("aim")))
         bridge.send_json({"t": "aim", "i": index, "a": 999})
         bridge.send_json({"t": "power", "i": index, "p": 60})
         bridge.send_json({"t": "fire", "i": index})       # nonce omitted
@@ -500,6 +516,10 @@ def run_control_harness() -> None:
               ask_state(op).get("match_cfg")
               == {"hp": 4, "rounds_to_win": 3, "wind_mode": "off"},
               repr(ask_state(op).get("match_cfg")))
+        between = ask_state(op)
+        check("aim and power are omitted between rounds",
+              "aim" not in between and "power" not in between,
+              repr({k: between.get(k) for k in ("aim", "power")}))
         h.arena.app.stack.remove(result)
 
         # layout.demo: one switch, the frame carries demo:true.

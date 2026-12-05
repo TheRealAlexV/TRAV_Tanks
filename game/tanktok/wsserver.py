@@ -833,6 +833,19 @@ class Server:
         state["match_cfg"] = {"hp": self.match_cfg["hp"],
                               "rounds_to_win": self.match_cfg["rounds_to_win"],
                               "wind_mode": self.match_cfg["wind_mode"]}
+        # The live aim/power of the tank whose turn it is, read from the same staged
+        # slot the aim/power commands write and ``_control``'s fire resolves, so the
+        # HUD can never disagree with the shot. Omitted between rounds, like ``wind``.
+        battle = self.arena.battle
+        current = getattr(battle, "current", None)
+        if (current is not None and getattr(battle, "world", None) is not None
+                and self._round_active()):
+            try:
+                slot = self.arena._slot(current)
+                state["aim"] = int(round(slot["angle"]))
+                state["power"] = int(round(slot["power"]))
+            except Exception:
+                pass
         # Unconditional, additive: the portrait panes read it from the frame they
         # already parse, and the shape does not depend on anyone having touched it.
         state["layout"] = self.layout_payload()
