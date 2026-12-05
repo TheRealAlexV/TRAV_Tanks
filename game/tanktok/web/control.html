@@ -65,7 +65,8 @@
   }
   input { min-width: 0; width: 68px; }
   input.wide { flex: 1 1 140px; width: auto; }
-  input:focus-visible, select:focus-visible, button:focus-visible {
+  input:focus-visible, select:focus-visible, button:focus-visible,
+  a.preview:focus-visible {
     outline: 2px solid var(--gold); outline-offset: 1px;
   }
 
@@ -97,6 +98,23 @@
   .switch[aria-checked="true"] { border-color: var(--a-mid); }
   .switch[aria-checked="true"] .switch-word { color: var(--a); }
   .switch[data-pending="true"] { border-style: dashed; }
+
+  /* A read-only preview sits beside the demo switch. Same box and type scale as
+     a secondary button, but muted and with the arrow, so it reads as "go look",
+     never as a control that changes the panes here. */
+  a.preview {
+    display: flex; flex-direction: column; gap: 1px;
+    margin: 4px 0 0; padding: 5px 8px;
+    font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--dim); background: var(--ground-deep);
+    border: 1px solid var(--edge); border-radius: 0; text-decoration: none;
+  }
+  a.preview .preview-word { color: inherit; }
+  a.preview .preview-sub {
+    font-size: 10px; letter-spacing: 0; text-transform: none;
+    color: var(--faint); line-height: 1.35;
+  }
+  a.preview:hover { border-color: var(--a-mid); color: var(--a-pale); }
 
   /* ---- live values beside the controls that change them ------------------ */
   .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 4px 12px; margin: 6px 0 2px; }
@@ -141,7 +159,7 @@
   /* On a narrow screen the console is still usable: every control grows to a
      finger-sized target instead of shrinking to fit two columns. */
   @media (max-width: 700px) {
-    button, input, select { min-height: 44px; }
+    button, input, select, a.preview { min-height: 44px; }
     .switch { min-height: 60px; }
     .prow .acts input, .prow .acts button { min-height: 40px; }
     .field input, .field select { width: 96px; }
@@ -316,6 +334,10 @@
           <span class="switch-word" id="demo-word">○ demo off</span>
           <span class="switch-sub" id="demo-sub">panes draw the live game</span>
         </button>
+        <a class="preview" href="/m/shells.html?demo=1&amp;open=1" target="_blank" rel="noopener">
+          <span class="preview-word">Preview shell picker →</span>
+          <span class="preview-sub">The picker shares the roster's slot, so the demo switch fills the roster and leaves it shut. Open its own preview to see it filled.</span>
+        </a>
         <p class="note small">Demo fills every pane with example players, shells and rounds so you can inspect the fields. It is a live flag on the state frame, not a separate page.</p>
 
         <div class="panes" id="layout-panes" aria-label="panes shown">
