@@ -19,6 +19,9 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
                   event:{kind, text, team, id, ms},
                   layout:{force, portrait, panes:{hud, players, notice, shells, rules}}}
                  ``wind`` is a signed integer and is omitted between rounds;
+                 ``bots_on`` is the global bot play switch, ``bot_cfg`` the
+                 live bot tunables and ``match_cfg`` the current game's staged
+                 settings ({hp, rounds_to_win, wind_mode});
                  ``event`` is one happening at a time and is omitted when there is
                  none. ``layout`` is always present, touched or not: panes read it
                  from the frame they already parse. Sent at 4 Hz and whenever the

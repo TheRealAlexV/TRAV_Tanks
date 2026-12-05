@@ -48,10 +48,11 @@ import socket
 import struct
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from tanks.config import HUD_BOTTOM_ROWS, HUD_TOP_ROWS
+from tanks.config import HUD_BOTTOM_ROWS, HUD_TOP_ROWS, MAX_HP, ROUNDS_TO_WIN
 from tanks.scenes.battle import BattleScene
 
 from . import bots, effects, operator as opauth, protocol
@@ -124,6 +125,7 @@ CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
+    "bots", "botcfg", "match",
 })
 # The portrait overlay set: which panes the operator is showing.  This is panel
 # state, not an OBS scene: the server tells the overlays what was asked for and
@@ -252,7 +254,7 @@ class Server:
         # Layout: which portrait panes the operator shows.  Always on the 0x03
         # frame (additive key) so a pane reads it from the same frame it already
         # parses; operator-only to change, defaults to everything visible.
-        self.layout: dict = {"force": False, "portrait": False,
+        self.layout: dict = {"force": False, "portrait": False, "demo": False,
                              "panes": {pane: True for pane in LAYOUT_PANES}}
         self._refused_at: dict[str, float] = {}
         self._refusal_log: dict[tuple, dict] = {}
@@ -262,6 +264,14 @@ class Server:
         self._bots: list = []
         self._bot_attached: list[bool] = []
         self._bot_turn: int | None = None
+        # Operator runtime controls. ``bots_on`` is a global play/pause for bot
+        # driving and survives round rebuilds; ``bot_cfg`` is the live tunable set
+        # every existing driver reads on its next turn; ``match_cfg`` is the
+        # current game's desired settings, applied when the next round rebuilds.
+        self.bots_on = True
+        self.bot_cfg = self._default_bot_cfg()
+        self.match_cfg = {"hp": MAX_HP, "rounds_to_win": ROUNDS_TO_WIN,
+                          "wind_mode": "roll"}
         self._finished_at: float | None = None
         # Liveness: when each tank last produced an accepted control, when its
         # bot was benched, and the stalled turn the game-side watchdog is timing.
@@ -474,7 +484,9 @@ class Server:
             self.takeover = None
             self.takeover_owner = None
         self.mode = mode
-        self.arena.start(mode)
+        self.arena.start(mode, hp=self.match_cfg["hp"],
+                         target=self.match_cfg["rounds_to_win"],
+                         wind=self._wind_value(self.match_cfg["wind_mode"]))
         # ``start`` stages its scene behind a fade; land it now, while this thread
         # owns the arena, so ``battle`` is the new scene and not the old one.
         transition = getattr(self.arena.app, "transition", None)
@@ -531,7 +543,10 @@ class Server:
             for index in (0, 1)
         ]
         # A seat an operator is holding stays empty: a bot must never fight a human.
-        self._bot_attached = [self.takeover != index for index in (0, 1)]
+        # ``bots_on`` persists across rebuilds, so a round cannot silently re-enable
+        # bot play an operator turned off.
+        self._bot_attached = [self.bots_on and self.takeover != index
+                              for index in (0, 1)]
 
     @staticmethod
     def _turn_key(state: dict) -> tuple | None:
@@ -541,11 +556,25 @@ class Server:
         return (state.get("round"), state.get("turn"))
 
     @staticmethod
-    def _bot_config() -> bots.BotConfig:
+    def _default_bot_cfg() -> dict:
+        """Bot tunables, seeded from the BotConfig defaults and TANKTOK_BOT_DELAY."""
+        delay = BOT_DELAY if BOT_DELAY > 0 else 0.0
+        return {
+            "delay_min": delay if delay > 0 else 3.0,
+            "delay_max": delay if delay > 0 else 7.0,
+            "error_deg": 4.0,
+            "power_jitter": 3.0,
+            "skill_min": 0.5,
+            "skill_max": 1.5,
+        }
+
+    def _bot_config(self) -> bots.BotConfig:
         cfg = bots.BotConfig(seed=0)
-        if BOT_DELAY > 0:
-            cfg.min_delay = BOT_DELAY
-            cfg.max_delay = BOT_DELAY
+        cfg.error_deg = self.bot_cfg["error_deg"]
+        cfg.power_jitter = self.bot_cfg["power_jitter"]
+        cfg.skill_range = (self.bot_cfg["skill_min"], self.bot_cfg["skill_max"])
+        cfg.min_delay = self.bot_cfg["delay_min"]
+        cfg.max_delay = self.bot_cfg["delay_max"]
         return cfg
 
     def _human_drive(self, index: int | None) -> None:
@@ -623,7 +652,7 @@ class Server:
 
     def _bot_runtime(self, now: float) -> None:
         """Step every attached bot once, and hand a seat back at the next turn."""
-        if not self._bots:
+        if not self._bots or not self.bots_on:
             return
         try:
             state = self.arena.state()
@@ -773,6 +802,7 @@ class Server:
         """A copy of the layout block: a frame never hands out live state."""
         return {"force": self.layout["force"],
                 "portrait": bool(self.layout["portrait"]),
+                "demo": bool(self.layout.get("demo", False)),
                 "panes": dict(self.layout["panes"])}
 
     def state_payload(self, now: float | None = None) -> dict:
@@ -798,6 +828,11 @@ class Server:
         # forge the pause flag or claim a bot seat it does not hold.
         state["paused"] = bool(self.paused)
         state["bots"] = list(self._bot_attached)
+        state["bots_on"] = bool(self.bots_on)
+        state["bot_cfg"] = dict(self.bot_cfg)
+        state["match_cfg"] = {"hp": self.match_cfg["hp"],
+                              "rounds_to_win": self.match_cfg["rounds_to_win"],
+                              "wind_mode": self.match_cfg["wind_mode"]}
         # Unconditional, additive: the portrait panes read it from the frame they
         # already parse, and the shape does not depend on anyone having touched it.
         state["layout"] = self.layout_payload()
@@ -1272,7 +1307,7 @@ class Server:
         elif kind in CONTROL_COMMANDS:
             self._relay_control(client, kind, command)
         elif kind in ("pause", "resume", "takeover", "release", "inject", "mode",
-                      "layout"):
+                      "layout", "bots", "botcfg", "match"):
             self._reply(client, self._operate(client, kind, command))
 
     def _reply(self, client: Client, payload: dict) -> None:
@@ -1392,6 +1427,12 @@ class Server:
             return self._set_mode(command)
         if kind == "layout":
             return self._set_layout(command)
+        if kind == "bots":
+            return self._set_bots(command)
+        if kind == "botcfg":
+            return self._set_botcfg(command)
+        if kind == "match":
+            return self._set_match(command)
         # Unknown / un-routed console command: refuse instead of pretending.
         return {"ok": False, "reason": "unknown-command", "cmd": kind}
 
@@ -1424,14 +1465,179 @@ class Server:
         if not isinstance(portrait, bool):
             return {"ok": False, "reason": "bad-args", "cmd": "layout",
                     "layout": self.layout_payload()}
+        demo = command.get("demo", self.layout.get("demo", False))
+        if not isinstance(demo, bool):
+            return {"ok": False, "reason": "bad-args", "cmd": "layout",
+                    "layout": self.layout_payload()}
         self.layout["force"] = force
         self.layout["portrait"] = portrait
+        self.layout["demo"] = demo
         self.layout["panes"].update(updates)
         # A default render mode for clients that did not ask for one. The arena
         # itself stays in the landscape world: a per-client switch outranks this
         # and both canvases must show the same live match.
         self._push_state(self.clock)          # panes see it without waiting a tick
         return {"ok": True, "cmd": "layout", "layout": self.layout_payload()}
+
+    # -- runtime controls: bots, bot tuning, current match settings --------
+    @staticmethod
+    def _is_number(value) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    @staticmethod
+    def _is_int(value) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    @staticmethod
+    def _wind_value(mode) -> float | None:
+        """Map ``wind_mode`` to ``wind_override``: None rolls, 0.0 is off, a float pins."""
+        if mode == "roll":
+            return None
+        if mode == "off":
+            return 0.0
+        return float(mode)
+
+    def _match_payload(self) -> dict:
+        return {"hp": self.match_cfg["hp"],
+                "rounds_to_win": self.match_cfg["rounds_to_win"],
+                "wind_mode": self.match_cfg["wind_mode"]}
+
+    def _set_bots(self, command: dict) -> dict:
+        """Global on/off for bot play. Off stalls a vacant turn on purpose."""
+        on = command.get("on")
+        if not isinstance(on, bool):
+            return {"ok": False, "reason": "bad-field:on", "cmd": "bots",
+                    "field": "on", "bots_on": bool(self.bots_on)}
+        self.bots_on = on
+        if on:
+            self._reattach_bots()
+        else:
+            # Release every seat now: a bot must not fire a stage it already queued.
+            self._bot_attached = [False] * len(self._bot_attached)
+        self.log(f"bots: {'on' if on else 'off'}")
+        self._push_state(self.clock)
+        return {"ok": True, "cmd": "bots", "bots_on": bool(self.bots_on)}
+
+    def _reattach_bots(self) -> None:
+        """Hand every vacant tank back to its bot, sparing a human's current turn."""
+        if not self._bots:
+            return
+        try:
+            state = self.arena.state()
+        except Exception:
+            state = {}
+        key = self._turn_key(state)
+        turn = key[1] if key is not None else None
+        for index in range(len(self._bots)):
+            if self.takeover == index:
+                continue
+            if index == turn and self._bench_key.get(index) == key:
+                continue                    # a human is driving this turn
+            self._bot_attached[index] = True
+            self._bench_key.pop(index, None)
+
+    BOTCFG_RANGES = {
+        "delay_min": (0.0, 60.0),
+        "delay_max": (0.0, 60.0),
+        "error_deg": (0.0, 30.0),
+        "power_jitter": (0.0, 30.0),
+        "skill_min": (0.0, 3.0),
+        "skill_max": (0.0, 3.0),
+    }
+
+    def _botcfg_refusal(self, name: str) -> dict:
+        return {"ok": False, "reason": f"bad-field:{name}", "cmd": "botcfg",
+                "field": name, "bot_cfg": dict(self.bot_cfg)}
+
+    def _set_botcfg(self, command: dict) -> dict:
+        """Tune bot behaviour at runtime, partial and validated as a whole.
+
+        Nothing is applied unless every supplied field validates; existing drivers
+        read the merged config on their next aim/power/fire, with no re-attach.
+        """
+        candidate = dict(self.bot_cfg)
+        for name, (low, high) in self.BOTCFG_RANGES.items():
+            if name not in command:
+                continue
+            value = command[name]
+            if not self._is_number(value) or not (low <= float(value) <= high):
+                return self._botcfg_refusal(name)
+            candidate[name] = float(value)
+        if candidate["delay_min"] > candidate["delay_max"]:
+            return self._botcfg_refusal("delay_min")
+        if candidate["skill_min"] > candidate["skill_max"]:
+            return self._botcfg_refusal("skill_min")
+        self.bot_cfg = candidate
+        self._apply_bot_cfg()
+        self.log("botcfg: " + " ".join(f"{k}={candidate[k]:g}"
+                                       for k in self.BOTCFG_RANGES))
+        self._push_state(self.clock)
+        return {"ok": True, "cmd": "botcfg", "bot_cfg": dict(self.bot_cfg)}
+
+    def _apply_bot_cfg(self) -> None:
+        """Push the live tunables into drivers that already exist."""
+        for driver in self._bots:
+            cfg = driver.cfg
+            cfg.error_deg = self.bot_cfg["error_deg"]
+            cfg.power_jitter = self.bot_cfg["power_jitter"]
+            cfg.skill_range = (self.bot_cfg["skill_min"], self.bot_cfg["skill_max"])
+            cfg.min_delay = self.bot_cfg["delay_min"]
+            cfg.max_delay = self.bot_cfg["delay_max"]
+
+    def _match_refusal(self, name: str) -> dict:
+        return {"ok": False, "reason": f"bad-field:{name}", "cmd": "match",
+                "field": name, "match_cfg": self._match_payload()}
+
+    def _set_match(self, command: dict) -> dict:
+        """Stage settings for the current game at the next round rebuild.
+
+        A round in flight is refused outright: changing HP under a live shot is not
+        a thing. Between rounds the settings are staged on the session's config, and
+        the next BattleScene build reads them.
+        """
+        if self._round_active():
+            return {"ok": False, "reason": "round-in-progress", "cmd": "match",
+                    "when": "between rounds"}
+        candidate = dict(self.match_cfg)
+        if "hp" in command:
+            value = command["hp"]
+            if not self._is_int(value) or not (1 <= value <= 5):
+                return self._match_refusal("hp")
+            candidate["hp"] = value
+        if "rounds_to_win" in command:
+            value = command["rounds_to_win"]
+            if not self._is_int(value) or not (1 <= value <= 5):
+                return self._match_refusal("rounds_to_win")
+            candidate["rounds_to_win"] = value
+        if "wind" in command:
+            value = command["wind"]
+            if isinstance(value, str):
+                if value not in ("off", "roll"):
+                    return self._match_refusal("wind")
+            elif not self._is_int(value) or not (-9 <= value <= 9):
+                return self._match_refusal("wind")
+            candidate["wind_mode"] = value
+        self.match_cfg = candidate
+        self._apply_match_to_session()
+        self.log("match: hp={hp} rounds_to_win={rounds_to_win} wind={wind_mode}".format(
+            **candidate))
+        self._push_state(self.clock)
+        return {"ok": True, "cmd": "match", "applied": "next-round",
+                "match_cfg": self._match_payload()}
+
+    def _apply_match_to_session(self) -> None:
+        """Stage hp/target/wind on the session so the next round build uses them."""
+        session = self.arena.session
+        if session is None:
+            return
+        try:
+            config = session.config
+            config.target = self.match_cfg["rounds_to_win"]
+            config.players = [replace(p, hp=self.match_cfg["hp"])
+                              for p in config.players]
+            session.wind_override = self._wind_value(self.match_cfg["wind_mode"])
+        except Exception as exc:                    # a session shape we do not know
+            self.log(f"match: could not stage settings for the next round: {exc}")
 
     @staticmethod
     def _command_index(command: dict) -> int | None:

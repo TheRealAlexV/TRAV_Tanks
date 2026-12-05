@@ -40,6 +40,7 @@ class ArenaConfig:
     target: int = 2          # rounds needed to take the match (the game's ROUNDS_TO_WIN)
     hp: int = MAX_HP
     portrait: bool = False   # drop in-canvas chrome; the field keeps the header/HUD rows
+    wind: float | None = None   # wind_override: None rolls, a float pins (0.0 = off)
 
 
 def build_two_teams(cfg: ArenaConfig) -> MatchSession:
@@ -51,7 +52,7 @@ def build_two_teams(cfg: ArenaConfig) -> MatchSession:
         target=cfg.target, label="BEST OF", net=cfg.net, my_owner=2,
     )
     session = MatchSession(mc, None, cfg.seed)
-    session.wind_override = 0.0          # pin the wind so the match is reproducible
+    session.wind_override = cfg.wind     # None rolls (wind is on by default)
     session.portrait = cfg.portrait      # read by BattleScene._layout/_draw_hud at build
     cfg.app.goto(BattleScene(cfg.app, session))
     return session
@@ -77,7 +78,7 @@ def build_single_team(cfg: ArenaConfig) -> MatchSession:
         cfg.app, mission, [cfg.app.save.loadout(0)],
         humans=[human], net=cfg.net, my_owner=0, seed=cfg.seed, go=False,
     )
-    session.wind_override = 0.0          # must be set before BattleScene._build reads it
+    session.wind_override = cfg.wind     # must be set before BattleScene._build reads it
     session.portrait = cfg.portrait      # read by BattleScene._layout/_draw_hud at build
     cfg.app.goto(BattleScene(cfg.app, session))
     return session

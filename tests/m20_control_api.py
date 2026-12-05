@@ -26,7 +26,12 @@ Covered, one printed PASS/FAIL line each:
   7. ``layout`` partial-merges panes, ignores unknown ids, refuses a
      non-boolean, and each 0x03 frame's ``layout`` matches the change;
   8. a 0x01 full frame's header is 120x33 landscape and 120x27 portrait, and
-     portrait frames carry no alphanumeric cells.
+     portrait frames carry no alphanumeric cells;
+  9. the runtime controls: a viewer is refused ``bots``/``botcfg``/``match`` and
+     ``layout.demo``; ``bots off`` stops bot fire and survives a rebuild;
+     ``botcfg`` validates by field and reaches a live driver; ``match`` refuses
+     mid-round and stages hp/rounds/wind for the next round; a live frame carries
+     non-absent wind; ``layout.demo`` sets ``demo:true`` in the 0x03 frame.
 
 Contract notes, so this test pins what the code documents rather than a
 wish: a socket starts as a viewer and may always *read* ``state`` (docs/
@@ -58,6 +63,9 @@ from m9_operator import (                                       # noqa: E402
     BRIDGE_TOKEN, Harness, TOKEN, ask_state, recv_acks, recv_json,
     recv_state, wait_phase,
 )
+from tanktok.arena import Arena                                 # noqa: E402
+from tanktok.wsserver import Server                             # noqa: E402
+from tanks.scenes.rounds import RoundResultScene                # noqa: E402
 
 CELL = 14
 LAND_COLS, LAND_ROWS = 120, 33
@@ -140,6 +148,12 @@ def frozen(state: dict) -> str:
     for key in ("event", "now"):
         copy.pop(key, None)
     return json.dumps(copy, sort_keys=True, ensure_ascii=False)
+
+
+def control_slice(state: dict) -> dict:
+    """The operator runtime-control keys, for a refusal that must not mutate them."""
+    return {key: state.get(key) for key in
+            ("bots_on", "bot_cfg", "match_cfg", "layout")}
 
 
 def is_alnum(cp: int) -> bool:
@@ -388,6 +402,121 @@ def run_control_harness() -> None:
         check("the refused layout does not change a pane",
               state.get("layout") == last, repr(state.get("layout")))
 
+        # -- 7b. runtime controls: bots, botcfg, match, layout.demo -----
+        # Pause so a bot cannot change hp between the two frozen snapshots.
+        op.send_json({"t": "pause"})
+        recv_json(op)
+
+        # A fresh viewer: an idle socket has a backlog of older 0x03 frames, and
+        # ``ask_state`` would compare two different snapshots rather than a mutation.
+        probe = h.client("/game")
+        clients.append(probe)
+
+        for verb, command in (
+                ("bots", {"t": "bots", "on": False}),
+                ("botcfg", {"t": "botcfg", "error_deg": 2}),
+                ("match", {"t": "match", "hp": 4})):
+            snapshot = control_slice(ask_state(probe))
+            probe.send_json(command)
+            reply = recv_json(probe)
+            check(f"viewer {verb} is refused with refused-auth",
+                  reply.get("ok") is False and reply.get("reason") == "refused-auth"
+                  and reply.get("cmd") == verb, repr(reply))
+            check(f"viewer {verb} does not mutate its controls",
+                  control_slice(ask_state(probe)) == snapshot, repr(reply))
+
+        snapshot = control_slice(ask_state(probe))
+        probe.send_json({"t": "layout", "demo": True})
+        reply = recv_json(probe)
+        check("viewer layout.demo is refused with refused-auth",
+              reply.get("ok") is False and reply.get("reason") == "refused-auth"
+              and reply.get("cmd") == "layout", repr(reply))
+        check("viewer layout.demo does not mutate its controls",
+              control_slice(ask_state(probe)) == snapshot, repr(reply))
+
+        # Wind is on by default now: a live frame must carry it.
+        state = ask_state(op)
+        check("the 0x03 frame carries wind while a world exists",
+              "wind" in state and isinstance(state.get("wind"), int),
+              repr(state.get("wind")))
+
+        # bots on/off reaches the frame.
+        op.send_json({"t": "bots", "on": False})
+        reply = recv_json(op)
+        state = ask_state(op)
+        check("bots off is acknowledged and reaches the frame",
+              reply.get("ok") is True and reply.get("bots_on") is False
+              and state.get("bots_on") is False, repr((reply, state.get("bots_on"))))
+        op.send_json({"t": "bots", "on": True})
+        reply = recv_json(op)
+        state = ask_state(op)
+        check("bots on is acknowledged and reaches the frame",
+              reply.get("ok") is True and reply.get("bots_on") is True
+              and state.get("bots_on") is True, repr((reply, state.get("bots_on"))))
+
+        # botcfg: a bad field is refused by name and nothing is applied.
+        before_cfg = dict(ask_state(op).get("bot_cfg") or {})
+        op.send_json({"t": "botcfg", "delay_min": 2, "error_deg": 99})
+        reply = recv_json(op)
+        check("botcfg refuses an out-of-range field by name",
+              reply.get("ok") is False
+              and "error_deg" in (reply.get("reason") or "")
+              and reply.get("field") == "error_deg", repr(reply))
+        check("a refused botcfg does not partially apply",
+              dict(ask_state(op).get("bot_cfg") or {}) == before_cfg,
+              repr(ask_state(op).get("bot_cfg")))
+        op.send_json({"t": "botcfg", "error_deg": 2.5,
+                      "delay_min": 1, "delay_max": 2})
+        reply = recv_json(op)
+        cfg = ask_state(op).get("bot_cfg") or {}
+        check("botcfg merges valid fields and the frame reflects them",
+              reply.get("ok") is True and cfg.get("error_deg") == 2.5
+              and cfg.get("delay_min") == 1 and cfg.get("delay_max") == 2,
+              repr(cfg))
+
+        # match: refused mid-flight, staged between rounds.
+        op.send_json({"t": "match", "hp": 5})
+        reply = recv_json(op)
+        check("match is refused while a round is in flight",
+              reply.get("ok") is False and reply.get("reason") == "round-in-progress",
+              repr(reply))
+        # The real between-rounds state, as m9 uses for ``mode``: a result scene
+        # on top, so no live battle is being cut.
+        result = RoundResultScene(h.arena.app, h.arena.battle)
+        h.arena.app.stack.append(result)
+        op.send_json({"t": "match", "hp": 4, "rounds_to_win": 3, "wind": "off"})
+        reply = recv_json(op)
+        session = h.arena.session
+        check("match is accepted between rounds and says it applies next round",
+              reply.get("ok") is True and reply.get("applied") == "next-round",
+              repr(reply))
+        check("match stages hp on the session for the next round",
+              [p.hp for p in session.config.players] == [4, 4],
+              repr([p.hp for p in session.config.players]))
+        check("match stages rounds_to_win and wind for the next round",
+              session.config.target == 3 and session.wind_override == 0.0,
+              f"target={session.config.target} wind={session.wind_override}")
+        check("match_cfg is present in the 0x03 frame",
+              ask_state(op).get("match_cfg")
+              == {"hp": 4, "rounds_to_win": 3, "wind_mode": "off"},
+              repr(ask_state(op).get("match_cfg")))
+        h.arena.app.stack.remove(result)
+
+        # layout.demo: one switch, the frame carries demo:true.
+        op.send_json({"t": "layout", "demo": True})
+        reply = recv_json(op)
+        check("layout.demo toggles the demo flag",
+              reply.get("ok") is True
+              and (reply.get("layout") or {}).get("demo") is True, repr(reply))
+        check("layout.demo puts demo:true in the 0x03 frame",
+              (ask_state(op).get("layout") or {}).get("demo") is True,
+              repr(ask_state(op).get("layout")))
+        op.send_json({"t": "layout", "demo": False})
+        recv_json(op)
+
+        op.send_json({"t": "resume"})
+        recv_json(op)
+
         # -- 8. render modes -------------------------------------------
         land = h.client("/game?portrait=0")
         clients.append(land)
@@ -416,6 +545,115 @@ def run_control_harness() -> None:
             client.close()
         h.stop()
     return h.port
+
+
+def run_runtime_harness() -> None:
+    """Bots on/off, live botcfg and next-round match staging on a fixed clock.
+
+    Runs in-process (no socket thread) so ``Server.advance`` controls time exactly:
+    a bot that would fire in 3-7 real seconds fires in virtual seconds here.
+    """
+    logs: list[str] = []
+    arena = Arena(size=(120, 33))
+    server = Server(arena, host="127.0.0.1", port=0, mode="two",
+                    log=logs.append, token=TOKEN, bridge_token=BRIDGE_TOKEN)
+    server.clock = 0.0
+    server._start_match("two")
+    try:
+        # bots off: no bot may aim or fire, and a stalled turn must not skip.
+        reply = server._operate(None, "bots", {"t": "bots", "on": False})
+        check("bots off is acknowledged",
+              reply.get("ok") is True and reply.get("bots_on") is False, repr(reply))
+        before = [driver.shots for driver in server._bots]
+        server.advance(10.0)
+        after = [driver.shots for driver in server._bots]
+        check("bots off stops every bot from firing", after == before,
+              f"shots {before} -> {after}")
+        check("bots off leaves the turn stalled rather than skipping it",
+              arena.state().get("phase") == "AIMING", arena.state().get("phase"))
+
+        # a round rebuild / new match must not silently re-enable bots.
+        server._start_match("two")
+        check("a new match does not silently turn bots back on",
+              server.bots_on is False
+              and all(attached is False for attached in server._bot_attached),
+              repr(server._bot_attached))
+
+        # bots on: a bot acts again.
+        reply = server._operate(None, "bots", {"t": "bots", "on": True})
+        check("bots on is acknowledged",
+              reply.get("ok") is True and reply.get("bots_on") is True, repr(reply))
+        server.advance(10.0)
+        resumed = [driver.shots for driver in server._bots]
+        check("bots on lets a bot fire again", any(shots > 0 for shots in resumed),
+              repr(resumed))
+
+        # botcfg: valid partial merge reaches an existing driver on its next turn.
+        reply = server._operate(None, "botcfg", {
+            "t": "botcfg", "error_deg": 1.5, "delay_min": 0.5,
+            "delay_max": 1.0, "skill_min": 0.9, "skill_max": 2.0})
+        check("botcfg merges valid fields and is acknowledged",
+              reply.get("ok") is True, repr(reply))
+        existing = server._bots[0].cfg
+        check("botcfg reaches an existing bot instance live",
+              existing.error_deg == 1.5 and existing.min_delay == 0.5
+              and existing.max_delay == 1.0
+              and existing.skill_range == (0.9, 2.0), repr(existing))
+        fired_before = sum(driver.shots for driver in server._bots)
+        server.advance(9.0)
+        fired_after = sum(driver.shots for driver in server._bots)
+        check("the tuned delay takes effect on the next bot turn",
+              fired_after > fired_before, f"shots {fired_before} -> {fired_after}")
+
+        # botcfg: one bad field refuses the whole command, no partial apply.
+        prior = dict(server.bot_cfg)
+        prior_driver = server._bots[0].cfg.power_jitter
+        reply = server._operate(None, "botcfg", {
+            "t": "botcfg", "delay_min": 2.0, "power_jitter": 99})
+        check("botcfg refuses an out-of-range field by name",
+              reply.get("ok") is False
+              and "power_jitter" in (reply.get("reason") or "")
+              and reply.get("field") == "power_jitter", repr(reply))
+        check("a refused botcfg does not partially apply",
+              server.bot_cfg == prior, repr(server.bot_cfg))
+        check("a refused botcfg leaves the live driver untouched",
+              server._bots[0].cfg.power_jitter == prior_driver,
+              repr(server._bots[0].cfg.power_jitter))
+
+        # match: refused with a live battle, staged for the next round.
+        reply = server._operate(None, "match", {"t": "match", "hp": 5})
+        check("match is refused while a round is in flight",
+              reply.get("ok") is False and reply.get("reason") == "round-in-progress",
+              repr(reply))
+        # Put a non-battle scene on top: the real between-rounds state.
+        battle = arena.battle
+        placeholder = object()
+        arena.app.stack.append(placeholder)
+        try:
+            reply = server._operate(None, "match", {
+                "t": "match", "hp": 4, "rounds_to_win": 3, "wind": "off"})
+            check("match is accepted between rounds and says it applies next round",
+                  reply.get("ok") is True and reply.get("applied") == "next-round",
+                  repr(reply))
+            check("match stages hp on the session for the next round",
+                  [p.hp for p in arena.session.config.players] == [4, 4],
+                  repr([p.hp for p in arena.session.config.players]))
+            check("match stages rounds_to_win and wind for the next round",
+                  arena.session.config.target == 3
+                  and arena.session.wind_override == 0.0,
+                  f"target={arena.session.config.target} "
+                  f"wind={arena.session.wind_override}")
+            check("match refuses a bad field by name",
+                  server._operate(None, "match", {"t": "match", "hp": 9})
+                  .get("reason") == "bad-field:hp",
+                  repr(server._operate(None, "match", {"hp": 9})))
+        finally:
+            arena.app.stack.remove(placeholder)
+        check("the battle scene is still on top after staging",
+              arena.app.stack[-1] is battle,
+              type(arena.app.stack[-1]).__name__)
+    finally:
+        arena.close()
 
 
 def run_seat_harness() -> int:
@@ -487,6 +725,7 @@ def main() -> int:
     ports: list[int] = []
     try:
         ports.append(run_control_harness())
+        run_runtime_harness()
         ports.append(run_seat_harness())
         for port in ports:
             check(f"port {port} is closed after cleanup",

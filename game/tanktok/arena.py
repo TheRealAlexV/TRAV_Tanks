@@ -91,8 +91,13 @@ class Arena:
         except Exception:
             pass
 
-    def start(self, mode: str, seed: int = 1234) -> "Arena":
-        """Build and enter a match. ``mode`` is "two" or "single"."""
+    def start(self, mode: str, seed: int = 1234, hp: int | None = None,
+              target: int | None = None, wind: float | None = None) -> "Arena":
+        """Build and enter a match. ``mode`` is "two" or "single".
+
+        ``hp``, ``target`` and ``wind`` are the operator's current match settings;
+        None keeps the mode builder's default (MAX_HP, 2, rolling wind).
+        """
         if mode not in modes.BUILDERS:
             raise ValueError(f"unknown mode {mode!r}; expected one of {sorted(modes.BUILDERS)}")
         random.seed(seed)
@@ -105,7 +110,12 @@ class Arena:
         cols, rows = self.app.term.size()
         if (cols, rows) != (self.app.screen.cols, self.app.screen.rows):
             self.app.screen.resize(cols, rows)
-        cfg = modes.ArenaConfig(self.app, self.net, seed, portrait=self._portrait)
+        opts: dict = {"portrait": self._portrait, "wind": wind}
+        if hp is not None:
+            opts["hp"] = hp
+        if target is not None:
+            opts["target"] = target
+        cfg = modes.ArenaConfig(self.app, self.net, seed, **opts)
         self.session = modes.BUILDERS[mode](cfg)
         self.battle = self.app.stack[-1]
         return self
