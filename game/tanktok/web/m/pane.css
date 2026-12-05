@@ -3,14 +3,18 @@
  * Five OBS browser sources, one skin. The field takes the top of the band and
  * draws no text, so every reading lives below it:
  *
- *   game    634x356  (14,163)   720x396 art at band width, letterboxed, pure art
- *   hud     634x40   (14,519)   round, score, turn, wind, clock, 2px rule
- *   players 634x144  (14,563)   2 columns x 4 rows of 30.25
- *   rules   634x44   (14,711)   rule n, kicker, fact, 2px dwell
- *   notice  634x44   (14,475)   the only pane over the field, and only while
+ *   game    634x285  (14,163)   720x324 portrait art at band width, no chrome
+ *   hud     634x40   (14,448)   round, score, turn, wind, clock, 2px rule
+ *   players 634x224  (14,488)   2 columns x 4 rows of 50.25
+ *   rules   634x44   (14,712)   rule n, kicker, fact, 2px dwell
+ *   notice  634x44   (14,404)   the only pane over the field, and only while
  *                               it has something to say: one line on the
  *                               ground band, zero pixels the rest of the time
- *   shells  634x188  (14,519)   the picker, in the hud+players block
+ *   shells  634x264  (14,448)   the picker, in the hud+players block
+ *
+ * The 593-px band is fixed; the field now takes 285 of it (27 rows at 8x12
+ * sheet px, no chrome rows) instead of 356, so the stack below it has 308 px:
+ * 40 hud + 224 players + 44 rules = 308, flush, ending on the 756 chat ceiling.
  *
  * It reads as the same object as the game: the palette is sampled from the
  * live panel, and every figure is the same mono the in-game HUD uses.

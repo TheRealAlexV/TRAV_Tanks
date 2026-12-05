@@ -109,25 +109,67 @@ def encode_full(cols: int, rows: int, records: bytes) -> bytes:
     return bytes((FULL, _check_dim("cols", cols), _check_dim("rows", rows))) + records
 
 
+def _is_text(cp: int) -> bool:
+    """The one text rule shared by strip_text and portrait_records.
+
+    Text is what the terminal renderer writes with ``Screen.text``; the field
+    art is block and geometric glyphs, none of them ASCII, so an ASCII
+    printable codepoint is text, and a non-ASCII codepoint is only text when it
+    is alphanumeric.  Box drawing / geometric art is never text.
+    """
+    if 0x2500 <= cp <= 0x25FF:
+        return False
+    return 0x20 <= cp <= 0x7E or (cp >= 0x80 and chr(cp).isalnum())
+
+
 def strip_text(records: bytes) -> bytes:
     """Return the same cell records with every text glyph blanked to a space.
 
     A portrait client shares the live landscape world, so its frame is derived
-    from the one render instead of being drawn a second time.  Text is what the
-    terminal renderer writes with ``Screen.text``; the field art is block and
-    geometric glyphs, none of them ASCII, so an ASCII printable codepoint is
-    text, and a non-ASCII codepoint is only text when it is alphanumeric.
-    Colour is left alone: the space paints nothing, and the cell keeps the
-    background the draw had already merged under the glyph.
+    from the one render instead of being drawn a second time.  Colour is left
+    alone: the space paints nothing, and the cell keeps the background the draw
+    had already merged under the glyph.
     """
     out = bytearray(records)
     for off in range(0, len(out), CELL_SIZE):
         cp = out[off + 4] | out[off + 5] << 8 | out[off + 6] << 16 | out[off + 7] << 24
-        if 0x2500 <= cp <= 0x25FF:          # box drawing / geometric art, never text
-            continue
-        if 0x20 <= cp <= 0x7E or (cp >= 0x80 and chr(cp).isalnum()):
+        if _is_text(cp):
             out[off + 4:off + 8] = b" \x00\x00\x00"
     return bytes(out)
+
+
+def portrait_records(records: bytes, top: int, height: int) -> bytes:
+    """The field band ``top .. top+height`` with rows rebased to 0 and text blanked.
+
+    A portrait client is sent the one landscape render's battlefield rows only:
+    the 3-row header and 3-row HUD are chrome the vertical canvas does not have,
+    so dropping them here is what makes the portrait frame 120x27 (720x324)
+    instead of 120x33 with 72 blank pixels.  Filtering, y rebasing and the text
+    strip happen in a single pass, so a portrait delta still costs one scan of
+    the changed cells rather than a second world render.
+    """
+    if len(records) % CELL_SIZE:
+        raise ValueError("portrait payload is not a whole number of cell records")
+    top = max(0, int(top))
+    end = top + max(0, int(height))
+    out = bytearray(records)                 # compact in place: no per-cell alloc
+    w = 0
+    for off in range(0, len(out) - CELL_SIZE + 1, CELL_SIZE):
+        y = out[off + 2] | out[off + 3] << 8
+        if not top <= y < end:
+            continue
+        if w != off:
+            out[w:w + CELL_SIZE] = out[off:off + CELL_SIZE]
+        dy = y - top
+        out[w + 2] = dy & 0xFF
+        out[w + 3] = dy >> 8
+        cp = out[w + 4] | out[w + 5] << 8 | out[w + 6] << 16 | out[w + 7] << 24
+        if _is_text(cp):
+            out[w + 4:w + 8] = b" \x00\x00\x00"
+        w += CELL_SIZE
+    del out[w:]
+    return bytes(out)
+
 
 def encode_delta(records: bytes) -> bytes:
     """0x02: changed-cell records only. Deliberately no count or dimensions."""

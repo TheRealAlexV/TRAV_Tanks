@@ -3,12 +3,13 @@
 
 Run: python3 tests/m19_portrait_client.py
 
-A client that opens /game?portrait=1 gets the live landscape world's cells with
-text blanked; every other client gets the exact bytes the arena drew.  Both read
-the same match: this test drives one Arena, three sockets, and compares their
-grids at probe frames.  It also proves the precedence (a client's URL switch
-outranks the operator layout default, which no longer moves the arena), and
-reports the measured cost of deriving the text-free records.
+A client that opens /game?portrait=1 gets the live landscape world's battlefield
+band (27 rows, rebased to 0) with text blanked; every other client gets the
+exact bytes the arena drew.  Both read the same match: this test drives one
+Arena, three sockets, and compares their grids at probe frames.  It also proves
+the precedence (a client's URL switch outranks the operator layout default,
+which no longer moves the arena), and reports the measured cost of deriving the
+text-free 27-row records.
 """
 from __future__ import annotations
 
@@ -131,19 +132,28 @@ def main() -> int:
     for wire in (landscape, portrait, control):
         server._snapshot(wire.client)
 
-    width = arena.io.size()[0]
-    lgrid, pgrid, cgrid = ready(width, 33), ready(width, 33), ready(width, 33)
+    width, live_rows = arena.io.size()
+    top, portrait_rows = server._portrait_view(live_rows)   # 3, 27
+    check("the portrait viewport is the 27-row battlefield",
+          (top, portrait_rows) == (3, 27), f"{top},{portrait_rows}")
+    lgrid, cgrid = ready(width, live_rows), ready(width, live_rows)
+    pgrid = ready(width, portrait_rows)
     p_frames = p_cells = l_alnum = 0
+    p_full_rows: set[int] = set()
     for wire, g in ((landscape, lgrid), (portrait, pgrid), (control, cgrid)):
         for message in payloads(wire.sent):
             apply(g, width, message)
             if wire is portrait and message[0] in (0x01, 0x02):
                 p_frames += 1
+                if message[0] == 0x01:
+                    p_full_rows.add(message[2])         # u8 cols, u8 rows
                 for rec in records(message):
                     p_cells += 1
                     if alnum(rec[2]):
                         raise AssertionError(f"portrait snapshot saw alnum cell U+{rec[2]:04X}")
         wire.read = len(wire.sent)
+    check("the portrait full frame declares 27 rows",
+          p_full_rows == {portrait_rows}, repr(p_full_rows))
 
     deltas: list[bytes] = []
     shots = 0
@@ -184,10 +194,15 @@ def main() -> int:
                 raise AssertionError(f"probe {probes}: landscape diverged from the live screen")
             if bytes(control.sent) != bytes(landscape.sent):
                 raise AssertionError(f"probe {probes}: control output is not landscape output")
-            for k, cell in enumerate(live):
-                if not text(cell[0]) and pgrid[k] != cell:
-                    raise AssertionError(
-                        f"probe {probes}: portrait field cell {k} diverged: {pgrid[k]} != {cell}")
+            for y in range(top, top + portrait_rows):
+                lbase = y * width
+                pbase = (y - top) * width
+                for x in range(width):
+                    cell = live[lbase + x]
+                    if not text(cell[0]) and pgrid[pbase + x] != cell:
+                        raise AssertionError(
+                            f"probe {probes}: portrait field cell ({x},{y}) diverged: "
+                            f"{pgrid[pbase + x]} != {cell}")
 
     check("the match produced shots", shots >= 1, str(shots))
     check(f"{probes} probe frames: landscape equals the live screen, control is byte-identical",
@@ -202,23 +217,28 @@ def main() -> int:
     # -- what the derivation costs -----------------------------------------
     full = protocol.pack_cells(arena.app.screen.back)
     t0 = time.perf_counter_ns()
-    protocol.strip_text(full)
+    protocol.portrait_records(full, top, portrait_rows)
     full_us = (time.perf_counter_ns() - t0) / 1000.0
 
-    times = []
-    cells = 0
-    for payload in deltas:
-        cells += len(payload) // CELL
-        t0 = time.perf_counter_ns()
-        protocol.strip_text(payload)
-        times.append((time.perf_counter_ns() - t0) / 1000.0)
-    times.sort()
-    mean = sum(times) / len(times) if times else 0.0
-    p95 = times[int(len(times) * 0.95)] if times else 0.0
-    worst = times[-1] if times else 0.0
-    print(f"  MEASURED  delta frames={len(times)} cells/frame={cells / max(1, len(times)):.1f} "
-          f"mean={mean:.1f}us p95={p95:.1f}us max={worst:.1f}us "
+    def cost(fn) -> tuple[float, float, float]:
+        times = []
+        for payload in deltas:
+            t0 = time.perf_counter_ns()
+            fn(payload)
+            times.append((time.perf_counter_ns() - t0) / 1000.0)
+        times.sort()
+        mean = sum(times) / len(times) if times else 0.0
+        p95 = times[int(len(times) * 0.95)] if times else 0.0
+        return mean, p95, (times[-1] if times else 0.0)
+
+    cells = sum(len(p) for p in deltas) // CELL
+    mean, p95, worst = cost(lambda p: protocol.portrait_records(p, top, portrait_rows))
+    strip_mean, _, _ = cost(protocol.strip_text)
+    print(f"  MEASURED  delta frames={len(deltas)} cells/frame={cells / max(1, len(deltas)):.1f} "
+          f"portrait mean={mean:.1f}us p95={p95:.1f}us max={worst:.1f}us "
           f"cpu@30fps={mean * 30 / 10_000:.3f}% of one core")
+    print(f"  MEASURED  same deltas: old strip_text mean={strip_mean:.1f}us "
+          f"delta={mean - strip_mean:+.1f}us (row filter + rebase)")
     print(f"  MEASURED  full snapshot ({len(full) // CELL} cells) {full_us:.1f}us")
     check("the derivation is cheap enough for the 30 Hz pacer", mean < 3000.0, f"{mean:.1f}us")
 

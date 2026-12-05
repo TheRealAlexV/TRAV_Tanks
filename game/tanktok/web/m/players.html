@@ -8,15 +8,15 @@
 <link rel="stylesheet" href="/m/pane.css">
 <style>
 /* PLAYERS — who is seated and what they hold, for both teams at once.
- * 634 x 144 at (14, 523), directly under the HUD and flush with it.
+ * 634 x 224 at (14, 488), directly under the HUD and flush with it.
  *
- * 144px, 2 columns x 4 rows, and the arithmetic is the whole story:
+ * 224px, 2 columns x 4 rows, and the arithmetic is the whole story:
  *   head 22 (a 20px bold letter + the seat count) + hairline 1 = 23
- *   four rows of 30.25 = 121
- *   total 144, no air to give away
- * A 30px row carries a 27px name with 3px of leading: the name's cap is 19,
- * so two rows of ink are 38 apart and cannot touch. Credits are inline on the
- * same row, right-aligned, because a second line does not exist here.
+ *   four rows of 50.25 = 201
+ *   total 224, no air to give away
+ * A 50px row carries a 27px name with room above and below: the name's cap is
+ * 19, so two rows of ink are 69 apart and cannot touch. Credits are inline on
+ * the same row, right-aligned, because a second line does not exist here.
  *
  * Anything past four a side is clipped, and the seat count in the head still
  * says the true number, so a full team never looks like a short one. A * name

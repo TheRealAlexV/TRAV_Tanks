@@ -51,6 +51,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from tanks.config import HUD_BOTTOM_ROWS, HUD_TOP_ROWS
 from tanks.scenes.battle import BattleScene
 
 from . import bots, effects, operator as opauth, protocol
@@ -382,6 +383,24 @@ class Server:
             return client.portrait
         return bool(self.layout["portrait"])
 
+    def _portrait_view(self, rows: int) -> tuple[int, int]:
+        """The field band a portrait client gets: ``(top, height)`` in rows.
+
+        The arena renders the one landscape grid, so the battle scene already
+        knows where the battlefield starts and how tall it is; a portrait
+        client is sent exactly those rows, rebased to 0.  Outside a battle
+        (a scene swap) the same 3+3 chrome bands are assumed.
+        """
+        layout = getattr(getattr(self.arena, "battle", None), "layout", None)
+        top = getattr(layout, "fy", None)
+        height = getattr(layout, "frows", None)
+        if not isinstance(top, int) or not isinstance(height, int) or height <= 0 or top < 0:
+            height = max(1, rows - HUD_TOP_ROWS - HUD_BOTTOM_ROWS)
+            top = (rows - height) // 2
+        top = max(0, min(top, rows - 1))
+        height = max(1, min(height, rows - top))
+        return top, height
+
     def _drain_frames(self) -> None:
         for cols, rows, full, payload in self.arena.io.drain():
             if full:
@@ -391,8 +410,10 @@ class Server:
                     if client.ready and client.ws:
                         if self.portrait_for(client):
                             if stripped is None:
+                                top, height = self._portrait_view(rows)
                                 stripped = protocol.encode_full(
-                                    cols, rows, protocol.strip_text(payload))
+                                    cols, height,
+                                    protocol.portrait_records(payload, top, height))
                             self._send_binary(client, stripped)
                         else:
                             self._send_binary(client, plain)
@@ -410,8 +431,13 @@ class Server:
                         continue
                     if self.portrait_for(client):
                         if stripped is None:
-                            stripped = protocol.encode_delta(protocol.strip_text(payload))
-                        self._send_binary(client, stripped)
+                            top, height = self._portrait_view(rows)
+                            band = protocol.portrait_records(payload, top, height)
+                            # Chrome-only deltas (header/HUD text) vanish when
+                            # the band is cropped; there is nothing to send.
+                            stripped = protocol.encode_delta(band) if band else b""
+                        if stripped:
+                            self._send_binary(client, stripped)
                     else:
                         self._send_binary(client, plain)
 
@@ -425,7 +451,9 @@ class Server:
         try:
             records = protocol.pack_cells(self.arena.app.screen.back)
             if self.portrait_for(client):
-                records = protocol.strip_text(records)
+                top, height = self._portrait_view(rows)
+                records = protocol.portrait_records(records, top, height)
+                rows = height
             msg = protocol.encode_full(cols, rows, records)
         except (ValueError, IndexError, TypeError) as exc:     # screen not built yet
             self.log(f"snapshot deferred: {exc}")

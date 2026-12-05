@@ -5,31 +5,48 @@
  * lines 1264-1617), trimmed to the parts the game uses: half-block and
  * shape glyphs, no ANSI, no font loading, no external assets.
  *
- * Grid is pinned: 120 cols x 33 rows, 6x12 px cells, a 720x396 canvas
- * letterboxed (4 px above, 5 px below) inside the 720x405 browser source on an
- * opaque black page. See web/index.html for why 405 is not filled.
+ * The grid is whatever the 0x01 frame header says it is: cells are 6x12 px,
+ * landscape is 120x33 (720x396, letterboxed 4 px at the top of the 720x405
+ * browser source), and a portrait client is sent the battlefield only, 120x27
+ * (720x324). There is no pinned row count; a full frame resizes the canvas and
+ * the cell buffers. See web/index.html for the letterbox.
  */
 (() => {
-  const COLS = 120, ROWS = 33;
   const CW = 6, CHH = 12;
-  const W = COLS * CW, H = ROWS * CHH;          // 720 x 396
   const FONT = '10px monospace';
   const T = 1;                                  // line thickness at 6px cells
   const BLACK = 0x000000;
 
   const canvas = document.getElementById('panel');
-  canvas.width = W;
-  canvas.height = H;
   const ctx = canvas.getContext('2d', { alpha: false });
-  ctx.imageSmoothingEnabled = false;
 
-  const cellCount = COLS * ROWS;
-  let cp = new Uint32Array(cellCount).fill(32);
-  let fg = new Uint32Array(cellCount).fill(0);
-  let bg = new Uint32Array(cellCount).fill(BLACK);
-  let dirty = new Uint8Array(cellCount).fill(0);
+  let COLS = 0, ROWS = 0, W = 0, H = 0, cellCount = 0;
+  let cp = new Uint32Array(0);
+  let fg = new Uint32Array(0);
+  let bg = new Uint32Array(0);
+  let dirty = new Uint8Array(0);
   let anyDirty = false;
   let raf = 0;
+
+  // The header's row count is the contract. Landscape keeps its 4 px top
+  // letterbox inside the 405-px source; a 27-row portrait canvas is 324 px and
+  // fills its own source, so it carries no offset.
+  function resize(cols, rows) {
+    if (cols === COLS && rows === ROWS) return;
+    COLS = cols; ROWS = rows;
+    W = cols * CW; H = rows * CHH; cellCount = cols * rows;
+    canvas.width = W;
+    canvas.height = H;
+    canvas.style.marginTop = rows === 33 ? '4px' : '0px';
+    ctx.imageSmoothingEnabled = false;        // a resize resets the context
+    cp = new Uint32Array(cellCount).fill(32);
+    fg = new Uint32Array(cellCount).fill(0);
+    bg = new Uint32Array(cellCount).fill(BLACK);
+    dirty = new Uint8Array(cellCount).fill(0);
+    anyDirty = false;
+    ctx.fillStyle = colour(BLACK);
+    ctx.fillRect(0, 0, W, H);
+  }
 
   const css = new Map();
   function colour(n) {
@@ -75,10 +92,8 @@
     if (type === 0x01) {
       if (dv.byteLength < 3) return;
       const cols = dv.getUint8(1), rows = dv.getUint8(2);
-      if (cols !== COLS || rows !== ROWS) {
-        console.warn('tanktok: frame ' + cols + 'x' + rows + ', expected ' + COLS + 'x' + ROWS);
-        return;
-      }
+      if (!cols || !rows) return;
+      resize(cols, rows);
       // Full repaint: every cell is in the record list, and the background is
       // wiped first so nothing from a previous frame survives.
       ctx.fillStyle = colour(BLACK);
@@ -86,6 +101,7 @@
       cp.fill(32); fg.fill(0); bg.fill(BLACK);
       applyRecords(dv, 3, dv.byteLength);
     } else if (type === 0x02) {
+      if (!cellCount) return;                 // wait for the first full frame
       applyRecords(dv, 1, dv.byteLength);
     }
     schedule();
@@ -93,7 +109,7 @@
 
   // ---- painting --------------------------------------------------------
   function schedule() {
-    if (!raf) raf = requestAnimationFrame(draw);
+    if (cellCount && !raf) raf = requestAnimationFrame(draw);
   }
 
   function draw() {
