@@ -54,10 +54,12 @@
   }
 
   function fromState(st) {
-    /* The operator's demo switch rides the state frame as st.demo === true. Every
+    /* The operator's demo switch rides the state frame as st.layout.demo. Every
        pane then draws the same obviously-fake frame ?demo=1 draws, while the live
-       layout toggles are kept so the operator can still arrange sources on it. */
-    const demo = !!(st && st.demo === true);
+       layout toggles are kept so the operator can still arrange sources on it.
+       st.demo is still honoured for older frames. */
+    const demo = !!(st && (st.demo === true ||
+      (st.layout && st.layout.demo === true)));
     if (demo) {
       const layout = st.layout;
       st = demoState();

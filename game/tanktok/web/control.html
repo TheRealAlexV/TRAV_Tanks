@@ -943,11 +943,6 @@
     var next = state.layout.demo !== true;
     if (!send({ t: "layout", demo: next })) { return; }
     markPending("layout", $("demo-sw"));
-    // The pane runtime in web/m reads the demo flag at the top level of the
-    // frame (it looks for st.demo, not st.layout.demo), so the switch also
-    // mirrors its value into the overlay. Removing this line is safe only
-    // once the panes read layout.demo, which is where the server publishes it.
-    ws.send(JSON.stringify({ t: "overlay", data: { demo: next } }));
   });
   Array.prototype.forEach.call(document.querySelectorAll("#layout-panes button[data-pane]"), function (btn) {
     btn.addEventListener("click", function () {
