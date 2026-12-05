@@ -154,13 +154,21 @@
      means zero pixels: a picker that outlives its window invites late picks. */
   function menuOf(m) {
     const menu = m && m.shellMenu;
-    if (!menu) { key = ''; endsAt = 0; return null; }
+    /* Zero pixels means zero pixels. An open picker is a named gifter with time
+       on the clock: `seconds: 0` is the bridge saying the window is over, not
+       "no clock given", and a shell_menu without a gifter has nothing to name.
+       Both used to fall through to `|| total` and paint a picker for a fresh
+       twenty seconds after it had closed. */
+    const secs = menu ? Number(menu.seconds) : NaN;
+    if (!menu || !String(menu.gifter || '').trim()
+        || (Number.isFinite(secs) && secs <= 0)) { key = ''; endsAt = 0; return null; }
     const shells = (menu.shells && menu.shells.length ? menu.shells : T.SHELLS).slice(0, 9);
     const k = [menu.gifter, menu.page || 1, shells.length].join('|');
     if (k !== key) {
       key = k;
-      total = Number(menu.total) || Number(menu.seconds) || 20;
-      endsAt = performance.now() + (Number(menu.seconds) || total) * 1000;
+      const left = Number.isFinite(secs) && secs > 0 ? secs : 0;
+      total = Number(menu.total) || left || 20;
+      endsAt = performance.now() + (left || total) * 1000;
     }
     if (m.demo && endsAt - performance.now() <= 0) endsAt = performance.now() + total * 1000;
     return { menu, shells, left: Math.max(0, (endsAt - performance.now()) / 1000) };
