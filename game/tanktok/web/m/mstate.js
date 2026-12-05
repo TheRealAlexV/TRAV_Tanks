@@ -54,6 +54,17 @@
   }
 
   function fromState(st) {
+    /* The operator's demo switch rides the state frame as st.demo === true. Every
+       pane then draws the same obviously-fake frame ?demo=1 draws, while the live
+       layout toggles are kept so the operator can still arrange sources on it. */
+    const demo = !!(st && st.demo === true);
+    if (demo) {
+      const layout = st.layout;
+      st = demoState();
+      if (layout) st.layout = layout;
+      st.demo = true;
+    }
+
     const roster = Array.isArray(st.viewers) ? st.viewers
       : Array.isArray(st.roster) ? st.roster : null;
     const teams = [[], []];
@@ -98,6 +109,13 @@
     const wraw = st.wind != null ? st.wind : st.wind_force;
     const wind = wraw == null || !Number.isFinite(Number(wraw)) ? null : Number(wraw);
 
+    /* The shot on the gun: aim is degrees (integer), power is 0..100. Absent is
+       null, never zero - the HUD prints a dim dash rather than inventing a shot. */
+    const aim = st.aim == null || !Number.isFinite(Number(st.aim))
+      ? null : Math.round(Number(st.aim));
+    const power = st.power == null || !Number.isFinite(Number(st.power))
+      ? null : Math.round(clamp(Number(st.power), 0, 100));
+
     /* A banner is the game shouting one thing for a moment ("TARGET
        DESTROYED"). It is not state, so it carries its own text and team. */
     const evraw = st.event || st.banner || null;
@@ -127,7 +145,7 @@
       : typeof st.notice === 'string' && st.notice ? { text: st.notice } : null;
 
     return {
-      demo: false,
+      demo,
       round: Number(st.round) || 0,
       wins: Array.isArray(st.wins) ? st.wins : [0, 0],
       modeLabel: String(st.mode || '').toUpperCase(),
@@ -137,6 +155,8 @@
       current,
       hearts,
       wind,
+      aim,
+      power,
       event,
       selectedShell,
       map: st.map ? String(st.map) : null,
@@ -185,7 +205,7 @@
   ];
 
   const FIXTURE = {
-    0: [['MARCUS', 6], ['NOCTURNE_42', 0], ['HAVOC_BOT', 4],
+    0: [['MARCUS', 6], ['NOCTURNE', 0], ['HAVOC_BOT', 4],
       ['xX_dark_matter_sniper_9000_of_doom_XX', 2], ['tamsin', 10], ['little_owl', 1],
       ['moth', 3], ['signal_loss', 0]],
     1: [['VESPER', 3], ['kilo_actual', 8], ['RUSTLINE', 0], ['mira', 5],
@@ -193,7 +213,8 @@
   };
 
   function demoState() {
-    const n = clamp(Number(params.get('n')) || 6, 1, 8);
+    /* Four a side seats the eight-row roster the players pane is drawn for. */
+    const n = clamp(Number(params.get('n')) || 4, 1, 8);
     const solo = params.get('solo');
     const viewers = [];
     for (const team of [0, 1]) {
@@ -210,7 +231,7 @@
       ? { text: 'DIRECT HIT \u00b7 MARCUS \u22121', team: 0, kind: 'hit', id: 'h7', ms: 1400 }
       : ev === 'banner'
         ? { text: 'TARGET DESTROYED', team: 0, kind: 'banner', id: 'b3' }
-        : { text: 'ROUND 4 \u00b7 CRATER RUN', team: null, kind: 'intro', id: 'i4', ms: 3000 };
+        : { text: 'ROUND 3 \u00b7 CRATER RUN', team: null, kind: 'intro', id: 'i3', ms: 3000 };
 
     return {
       round: 3,
@@ -221,6 +242,9 @@
       turn_viewer: { name: me.name, team: 0, credits: me.credits, bot: me.bot },
       turn_seconds: 24,
       wind: params.get('wind') === 'none' ? null : Number(params.get('wind') || 2),
+      /* The demo shot on the gun, so AIM and POWER read filled, not dashed. */
+      aim: params.get('aim') === 'none' ? null : Number(params.get('aim') || 38),
+      power: params.get('power') === 'none' ? null : Number(params.get('power') || 72),
       /* ?solo=<kind> leaves one source standing, so a still of the notice line
          shows the line it is meant to show. */
       event: !solo || solo === 'hit' || solo === 'banner' || solo === 'intro' ? event : null,

@@ -11,16 +11,25 @@
  * 634 x 224 at (14, 488), directly under the HUD and flush with it.
  *
  * 224px, 2 columns x 4 rows, and the arithmetic is the whole story:
- *   head 22 (a 20px bold letter + the seat count) + hairline 1 = 23
- *   four rows of 50.25 = 201
+ *   head 42 (two rows of labels) + hairline 1 = 43
+ *   four rows of 45.25 = 181
  *   total 224, no air to give away
- * A 50px row carries a 27px name with room above and below: the name's cap is
- * 19, so two rows of ink are 69 apart and cannot touch. Credits are inline on
- * the same row, right-aligned, because a second line does not exist here.
+ * A 45px row carries a 27px name with room above and below: the name's cap is
+ * 19, so two rows of ink are 45 apart and cannot touch. Credits and coins are
+ * inline on the same row, right-aligned, because a second line does not exist.
  *
- * Anything past four a side is clipped, and the seat count in the head still
- * says the true number, so a full team never looks like a short one. A * name
- * stays: the longest demo handle ellipsizes at the column edge by design.
+ * The head used to be one line that bled "TEAM A 3/3 6 SEATED" into a fourth
+ * thing nobody could read. It is now two rows:
+ *   TEAM A ..................... WINS 2
+ *   ♥♥♡ ........................ 4/4 SEATED
+ * The three hearts are the tank's health (the crop the owner sent showed the
+ * third icon at 1.2:1 - a hollow ring you could not see; both filled and empty
+ * now carry the team colour at full contrast). WINS is digits, not a filled
+ * blob and a hollow ring, and sits at the same 1em figure size as the HUD
+ * score so the two agree. Every label is a solid colour, never opacity.
+ *
+ * Anything past four a side is clipped, but the seated count reads the true
+ * number, so a full team never looks like a short one.
  */
 .pane {
   --pc: #5ae6a0;
@@ -37,28 +46,47 @@
 .col {
   --tc: var(--a);
   display: grid;
-  grid-template-rows: 22px 1px 1fr;
+  grid-template-rows: 52px 1px 1fr;
   min-height: 0;
 }
 .col.b { --tc: var(--b); }
 
+/* Two label rows inside the 42px head. */
 .head {
-  display: flex;
-  align-items: baseline;
-  gap: .35em;
-  height: 22px;
+  display: grid;
+  grid-template-rows: auto auto;
+  height: 52px;
+  align-content: center;
+  row-gap: 1px;
 }
+.hline { display: flex; align-items: baseline; gap: .35em; min-width: 0; }
 .head b { font-size: .74em; font-weight: 700; line-height: 1; color: var(--tc); }
-.head .count {
+.wins, .seats {
   margin-left: auto;
   display: inline-flex;
   align-items: baseline;
-  gap: .35em;
+  gap: .3em;
 }
-.head .count b { font-size: .74em; color: var(--tc); }
-/* The tank's health, not a player's: three points is the whole game, so it
-   belongs on the team line, next to the letter, where a viewer looks first. */
-.head .hp { font-size: .74em; font-weight: 700; line-height: 1; color: var(--ink-2); }
+/* The WINS figure, one type scale with the HUD score (1em). */
+.wins b { font-size: 1em; color: var(--ink); }
+.seats b { font-size: .74em; color: var(--ink); }
+.seats .cap { font-size: .74em; font-weight: 700; color: var(--ink-2); }
+.seats .micro { color: var(--ink-2); }
+
+/* Tank health as three pips: filled for a point left, an outlined ring for a
+   lost one. Both are the team colour / warm grey at full contrast, so the third
+   icon is never invisible. */
+.hp { display: inline-flex; align-items: center; gap: .24em; }
+.hp i {
+  display: inline-block;
+  width: .62em;
+  height: .62em;
+  border-radius: 50%;
+  border: max(1px, .075em) solid var(--tc);
+  box-sizing: border-box;
+}
+.hp i.full { background: var(--tc); }
+.hp i.empty { background: transparent; border-color: var(--ink-2); }
 
 .hair {
   height: 1px;
@@ -70,9 +98,9 @@
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: .4em;
+  gap: .5em;
   padding-left: .5em;
   min-height: 0;
 }
@@ -84,12 +112,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.row .cr { font-size: 1em; font-weight: 700; line-height: 1; color: var(--tc); }
+/* Turn credits: the primary spendable count, in the team colour. */
+.row .cr { display: inline-flex; align-items: baseline; gap: .14em; color: var(--tc); }
+.row .cr b { font-size: 1em; font-weight: 700; line-height: 1; }
 /* Nothing to spend is a fact worth muting, not a colour. */
-.row .cr.zero { color: var(--ink-3); }
+.row .cr.zero b { color: var(--ink-3); }
+/* Coins: the wallet, smaller and neutral, marked so the two numbers never blur
+   into one. */
+.row .coin { display: inline-flex; align-items: baseline; gap: .1em; color: var(--ink-2); }
+.row .coin b { font-size: .74em; font-weight: 700; line-height: 1; }
+.row .coin small { font-size: .74em; font-weight: 700; color: var(--ink-3); }
 
 /* The player on the clock: their name takes the team colour and a 2px tick
-   marks the row. A tick, not a highlight — nothing gets a fill. */
+   marks the row. A tick, not a highlight - nothing gets a fill. */
 .row.on .nm { color: var(--tc); }
 .row.on::before {
   content: "";
@@ -108,7 +143,7 @@ body.first .row {
 }
 
 /* ---- one box, no fallbacks ----------------------------------------------
-   The page is drawn for 634 x 144. A narrower crop cannot hold eight names at
+   The page is drawn for 634 x 224. A narrower crop cannot hold eight names at
    the floor, and shrinking the type to fit is the bug this revision removes,
    so there is no second layout to rot: the page keeps its sizes and clips. */
 </style>
@@ -118,16 +153,28 @@ body.first .row {
   <div class="cols">
     <section class="col a" data-team="0">
       <div class="head">
-        <span class="micro">TEAM</span><b class="ta">A</b><span class="hp fig" data-hp>3/3</span>
-        <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
+        <div class="hline">
+          <span class="micro">TEAM</span><b class="ta">A</b>
+          <span class="wins"><span class="micro">WINS</span><b class="fig" data-wins>0</b></span>
+        </div>
+        <div class="hline">
+          <span class="hp" data-hp aria-label="tank health"></span>
+          <span class="seats"><b class="fig" data-count>0</b><span class="cap">/4</span><span class="micro">SEATED</span></span>
+        </div>
       </div>
       <div class="hair"></div>
       <div class="rows" data-rows></div>
     </section>
     <section class="col b" data-team="1">
       <div class="head">
-        <span class="micro">TEAM</span><b class="tb">B</b><span class="hp fig" data-hp>3/3</span>
-        <span class="count"><b class="fig" data-count>6</b><span class="micro">SEATED</span></span>
+        <div class="hline">
+          <span class="micro">TEAM</span><b class="tb">B</b>
+          <span class="wins"><span class="micro">WINS</span><b class="fig" data-wins>0</b></span>
+        </div>
+        <div class="hline">
+          <span class="hp" data-hp aria-label="tank health"></span>
+          <span class="seats"><b class="fig" data-count>0</b><span class="cap">/4</span><span class="micro">SEATED</span></span>
+        </div>
       </div>
       <div class="hair"></div>
       <div class="rows" data-rows></div>
@@ -138,28 +185,42 @@ body.first .row {
 <script>
 (() => {
   const T = window.TankTok;
-  /* Eight seated is the budget: four a side, four rows of 34px in a 184px box.
-     A ninth viewer is not dropped from the match, only from this pane - the
-     count in the team's head keeps saying the true number, so a full team
-     never looks like a short one. */
+  /* Eight seated is the budget: four a side, four rows in a 181px box. A ninth
+     viewer is not dropped from the match, only from this pane - the count in the
+     team's head keeps saying the true number, so a full team never looks short. */
   const MAX = 4;
   const cols = [...document.querySelectorAll('.col')];
   let sig = '';
   let firstDone = false;
 
+  function pips(hp, max) {
+    if (!max) return '';
+    let out = '';
+    for (let k = 0; k < Math.min(max, 6); k++) {
+      out += '<i class="' + (k < hp ? 'full' : 'empty') + '"></i>';
+    }
+    return out;
+  }
+
   function row(p, i) {
     const up = p.up ? ' on' : '';
+    const cr = p.credits ? '' : ' zero';
     return '<div class="row' + up + '" style="--i:' + i + '">'
       + '<span class="nm">' + T.esc(p.name) + '</span>'
-      + '<span class="cr fig' + (p.credits ? '' : ' zero') + '">' + p.credits + '</span>'
+      + '<span class="cr fig' + cr + '"><b>' + (Number(p.credits) || 0) + '</b></span>'
+      + '<span class="coin"><small>&#162;</small><b>' + (Number(p.coins) || 0) + '</b></span>'
       + '</div>';
   }
 
   function render(m) {
     const teams = (m && m.teams) || [[], []];
     const hearts = (m && m.hearts) || [[0, 0], [0, 0]];
-    const next = teams.map((t) => t.map((p) => p.name + p.credits + (p.up ? 1 : 0)).join(','))
-      .join('|') + '#' + hearts.map((h) => h.join('/')).join('|');
+    const wins = (m && m.wins) || [0, 0];
+    const P = (m && m.layout && m.layout.panes) || {};
+    const next = teams.map((t) => t.map((p) => p.name + p.credits + p.coins + (p.up ? 1 : 0)).join(','))
+      .join('|') + '#' + hearts.map((h) => h.join('/')).join('|')
+      + '#' + (Number(wins[0]) || 0) + ',' + (Number(wins[1]) || 0)
+      + '#' + (P.teamA === false ? 0 : 1) + (P.teamB === false ? 0 : 1);
     if (next === sig) return;
     sig = next;
 
@@ -173,13 +234,16 @@ body.first .row {
       const list = teams[t] || [];
       const hp = hearts[t] || [0, 0];
       const hpEl = col.querySelector('[data-hp]');
-      hpEl.textContent = hp[1] ? hp[0] + '/' + hp[1] : '';
+      hpEl.innerHTML = pips(hp[0], hp[1]);
       hpEl.style.display = hp[1] ? '' : 'none';
       col.querySelector('[data-count]').textContent = String(list.length);
+      col.querySelector('[data-wins]').textContent = String(Number(wins[t]) || 0);
       col.querySelector('[data-rows]').innerHTML = list.slice(0, MAX)
         .map((p, i) => row(p, i)).join('');
-      /* An empty team is not a column with a head and nothing under it. */
-      col.style.display = list.length ? '' : 'none';
+      /* An empty team, or a team switched off in layout.panes, is not a column
+         with a head and nothing under it: it paints nothing. */
+      const off = P[t === 0 ? 'teamA' : 'teamB'] === false;
+      col.style.display = (list.length && !off) ? '' : 'none';
     });
   }
 

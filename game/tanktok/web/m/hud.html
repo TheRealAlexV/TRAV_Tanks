@@ -7,36 +7,32 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* HUD — one line: round, score, whose turn, wind, clock. 634 x 40 at (14, 448),
- * directly under the 634 x 285 field.
+/* HUD — one line: round, score, AIM, POWER, whose turn, wind, clock. 634 x 40
+ * at (14, 448), directly under the 634 x 285 field.
  *
- * Forty pixels is one line of 40px figures and nothing else: the 2px rule is
- * the line's underline and the pane's bottom edge, so there is no padding
- * under it to give away. Ink budget, measured: 33px ink (the tallest glyph at
- * 40px), 2px rule, 5px of air above = 40. Everything on the line shares one
- * baseline, so the small labels sit on the digits' feet instead of dragging the
- * line box taller than the box.
+ * The line still owns the whole 40px box and the 2px rule is still its
+ * underline and the pane's bottom edge. What changed is the score: the two
+ * numerals used to run at 1.48em (33px of ink) while the team panels printed
+ * WINS at 20px, so the score towered over a number that means the same thing.
+ * The score and the team panels now share one figure size (1em, 27px); the
+ * clock stays the one tall figure on the line because time is the only thing
+ * that runs out. That reclaims ~30px of the line for the two new fields.
  *
- * The line used to sit 3px high: 2px of air above the figures and 3 between
- * their feet and the rule, so the underline floated. It now stands on the rule
- * and all the spare room is above it. Eight px of air does not fit: the ink is
- * 33, so 8 + 33 + 2 = 43 with nothing left over, and shifting 8 would put the
- * bottom two rows of every figure under the rule. Five is the largest air the
- * line can have and still take the rule as its underline.
+ * AIM and POWER are read straight off the bridge: st.aim is degrees (integer),
+ * st.power is 0..100. The unit letter is bold and underlined - a reader who has
+ * only ever seen the game knows A for angle and P for power. Absent reads as a
+ * dim "--"; the field never invents a shot. Underline colour is the mint accent
+ * the owner asked to keep; the value stays warm-neutral like every other figure.
  *
- * Wind rides here because the field draws no text any more and wind is the one
- * number that changes every shot for everyone: WIND >>2 at 27 bold, read left
- * to right as "this way, this much". Absent wind hides the token; zero reads
- * "--", so a still day and a silent bridge never look the same.
+ * Wind rides here because the field draws no text. WIND >>2 reads left to
+ * right as "this way, this much". Absent wind (between rounds) hides the token;
+ * zero now prints "0" - a still day is a real reading once the server stops
+ * pinning wind to nothing, and "--" is reserved for "unknown".
  *
- * Nothing momentary lives here. Banners, hits, the round intro and the shell
- * announcement are the notice line's business: one owner, one queue, and this
- * line keeps saying who is up and how long they have.
- *
- * 720 sizes: round, score and clock 40 (1.48em, 33px ink); the turn name, the
- * wind value and a banner 27 (1em); the phase, the WIND label and the team
- * letters 20 (.74em). The score sits left of the turn, so a long name eats the
- * air before it eats a figure. */
+ * Each of these is its own layout.panes unit: aim, power, wind, score, turn and
+ * round can be switched off one at a time on the same line. Nothing momentary
+ * lives here; banners and hits are the notice line's business.
+ */
 .pane {
   --pc: #ffd15c;
   --u: clamp(27px, 4.26vw, 46px);
@@ -51,13 +47,13 @@
 .rail {
   display: flex;
   align-items: baseline;
-  gap: .4em;
+  gap: .34em;
   white-space: nowrap;
   line-height: .9;
-  /* The figures' line box is 1.48em x .85 = 1.258em. Fixed, with 2px of air
+  /* The clock's line box is 1.48em x .85 = 1.258em. Fixed, with 2px of air
      taken off its own bottom rather than added to it: the row is bottom-anchored
      (align-content:end), so a taller box grows upward and leaves the ink where
-     it was. At this height the glyphs' feet end on the row above the rule. */
+     it was. The glyphs' feet end on the row above the rule. */
   height: 1.258em;
   padding-top: .0741em;
   animation: rise .5s cubic-bezier(.2, .85, .2, 1) both;
@@ -70,26 +66,50 @@
   color: var(--ink-2);
 }
 
-.vbar {
-  align-self: center;
-  width: 1px;
-  height: 1.1em;
-  background: var(--ink-3);
-  opacity: .55;
-}
-
 .sc { display: inline-flex; align-items: baseline; gap: .16em; }
 .sc b { font-size: .74em; font-weight: 700; letter-spacing: .02em; }
-.sc em { font-size: 1.48em; font-weight: 700; font-style: normal; line-height: .85; }
-.sc i {
-  /* a hairline between the two scores, on the middle of the digits */
-  position: relative;
-  top: -.62em;
-  width: .3em;
-  margin: 0 .1em;
-  height: max(2px, .16vh);
-  background: var(--ink-3);
+/* One figure size with the team panels: the score no longer outgrows its own
+   line. */
+.sc em { font-size: 1em; font-weight: 700; font-style: normal; line-height: .9; }
+.sc .dash {
+  font-size: .74em;
+  color: var(--ink-3);
+  margin: 0 .08em;
 }
+
+/* AIM / POWER: a bold, underlined unit letter and its value. The mint bar is a
+   positioned pseudo (see ::after) so it paints over the glyph shadow on a line
+   whose feet already rest on the rule. */
+.stat { display: inline-flex; align-items: baseline; gap: .18em; }
+.stat .unit {
+  font-family: var(--mono);
+  font-size: .74em;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  position: relative;
+  letter-spacing: .02em;
+}
+/* The underline: a bar drawn over the letter's own feet. A text-decoration or a
+   background bar both fall behind the glyph shadow here, because the line's feet
+   already sit on the rule - so the bar is a positioned pseudo painted on top. */
+.stat .unit::after {
+  content: "";
+  position: absolute;
+  left: -.02em;
+  right: -.02em;
+  bottom: 1px;
+  height: 1.5px;
+  background: #5ae6a0;
+}
+.stat .val {
+  font-size: 1em;
+  font-weight: 700;
+  line-height: .9;
+  letter-spacing: .01em;
+  color: var(--ink);
+}
+.stat .val.none { color: var(--ink-3); }
 
 .who {
   display: inline-flex;
@@ -136,14 +156,15 @@
 <div class="pane">
   <div class="rail">
     <span class="rnd fig" id="rnd">R03</span>
-    <span class="vbar" id="vbar"></span>
-    <span class="sc">
+    <span class="sc" id="score">
       <b class="ta" id="ta">A</b>
       <em class="fig" id="sa">2</em>
-      <i></i>
+      <span class="dash" aria-hidden="true">&#183;</span>
       <em class="fig" id="sb">1</em>
       <b class="tb" id="tb">B</b>
     </span>
+    <span class="stat" id="aimBox"><b class="unit">A</b><span class="val fig" id="aimv">--</span></span>
+    <span class="stat" id="pwBox"><b class="unit">P</b><span class="val fig" id="pwv">--</span></span>
     <span class="who" id="who">
       <span class="micro" id="ph">AIMING</span>
       <span class="nm" id="nm">VESPER</span>
@@ -161,9 +182,19 @@
 (() => {
   const T = window.TankTok;
   const $ = (id) => document.getElementById(id);
-  const rnd = $('rnd'), vbar = $('vbar'), who = $('who'), nm = $('nm'), ph = $('ph');
+  const rnd = $('rnd'), who = $('who'), nm = $('nm'), ph = $('ph');
   const clk = $('clk'), sec = $('sec'), fill = $('fill'), rule = $('clockRule');
-  const wind = $('wind'), wv = $('wv');
+  const wind = $('wind'), wv = $('wv'), score = $('score');
+  const aimBox = $('aimBox'), aimv = $('aimv');
+  const pwBox = $('pwBox'), pwv = $('pwv');
+  let P = {};
+
+  /* A component switched off in layout.panes paints nothing, even when it has
+     a value: the operator's switch outranks the data. */
+  function gate(el, key) {
+    if (P[key] === false) { el.style.display = 'none'; return false; }
+    return true;
+  }
 
   function setClock(m) {
     const s = T.secsLeft(m);
@@ -189,8 +220,21 @@
     const n = Number(w);
     wind.style.display = '';
     /* Two chevrons, not an arrow glyph: the mono has no reliable arrow and the
-       sign alone never says which way the shell will drift. */
-    wv.textContent = n === 0 ? '--' : (n > 0 ? '>>' + n : '<<' + Math.abs(n));
+       sign alone never says which way the shell will drift. Zero is a reading
+       (a still day); only absent wind is unknown, and that hides the token. */
+    wv.textContent = n === 0 ? '0' : (n > 0 ? '>>' + n : '<<' + Math.abs(n));
+  }
+
+  /* AIM and POWER: the bridge's own numbers when present, a dim dash when not. */
+  function setStat(box, val, v, suffix) {
+    if (v == null) {
+      val.textContent = '--';
+      val.classList.add('none');
+    } else {
+      val.textContent = v + suffix;
+      val.classList.remove('none');
+    }
+    return box;
   }
 
   T.boot('hud', {
@@ -200,32 +244,31 @@
     has: (m) => !!(m && !m.shellMenu && (m.round > 0 || m.current
       || m.clock.seconds != null || (m.teams && (m.teams[0].length || m.teams[1].length)))),
     render(m) {
+      P = (m.layout && m.layout.panes) || {};
+
       const round = Number(m.round) || 0;
       rnd.textContent = 'R' + T.pad2(round);
       rnd.style.display = round ? '' : 'none';
-      vbar.style.display = round ? '' : 'none';
 
       const wins = m.wins || [0, 0];
       $('sa').textContent = String(Number(wins[0]) || 0);
       $('sb').textContent = String(Number(wins[1]) || 0);
 
       /* Whose turn, in their own colour: the team tells the viewer which tank
-         is about to move without a legend. The phase is a qualifier of that
-         name, so it never appears alone while a turn is just aiming — the game
-         already shows that. It does appear alone when play has stopped, which
-         is the one case the picture cannot say by itself. */
+         is about to move without a legend. The name owns this slot while play
+         moves; a phase word beside it ("IN FLIGHT") would squeeze a long handle
+         to nothing at 634px, and the clock rule plus the notice line already
+         say the shot is away. A bot gets a 2-char "AI" tag. When play has
+         stopped there is nobody's turn to name, so the phase word ("PAUSED",
+         "ROUND OVER") takes the slot alone. */
       const c = m.current;
       const label = T.phaseLabel(m);
       const stopped = /PAUSED|ROUND OVER|MATCH OVER|WAITING|OVER/.test(label);
-      if (c) {
+      if (c && !stopped) {
         nm.textContent = c.name;
         nm.className = 'nm ' + (c.team === 1 ? 'tb' : 'ta');
         nm.style.display = '';
-        /* AIMING is the default and needs no word: the slot only spends its
-           84px when the turn is doing something else, or when the hand on the
-           gun is a bot's. Banners do not come here; the notice line owns
-           everything momentary. */
-        const word = label === 'AIMING' ? (c.bot ? 'AI' : '') : label;
+        const word = c.bot ? 'AI' : '';
         ph.textContent = word;
         ph.style.display = word ? '' : 'none';
         who.style.display = '';
@@ -239,8 +282,19 @@
         who.style.display = 'none';
       }
 
+      setStat(aimBox, aimv, m.aim, '\u00b0');
+      setStat(pwBox, pwv, m.power, '%');
+
       setClock(m);
       setWind(m);
+
+      gate(rnd, 'round');
+      gate(score, 'score');
+      gate(aimBox, 'aim');
+      gate(pwBox, 'power');
+      gate(who, 'turn');
+      gate(wind, 'wind');
+      gate(clk, 'clock');
     },
     tick: setClock,
   });

@@ -86,7 +86,7 @@
       "total": 921600
     }
   },
-  "frame_a_sha256": "17c40989a4b81fa4",
+  "frame_a_sha256": "26f7e0fc31ed4f09",
   "frame_b_sha256": "47040d536dd7f534",
   "game_native": {
     "bbox": [
@@ -273,7 +273,7 @@
         "bottom": 620,
         "left": 0,
         "right": 0,
-        "top": 121
+        "top": 58
       },
       "edges32": {
         "bottom": 610,
@@ -283,9 +283,9 @@
       },
       "empty": 0,
       "empty_ink": 0,
-      "ink": 8440,
-      "ink32": 9685,
-      "painted": 17421
+      "ink": 7855,
+      "ink32": 9070,
+      "painted": 18110
     },
     "notice": {
       "bbox": [
@@ -323,19 +323,19 @@
         3,
         0,
         633,
-        221
+        224
       ],
       "bbox32": [
         12,
         3,
         623,
-        212
+        216
       ],
       "edges": {
-        "bottom": 0,
+        "bottom": 66,
         "left": 0,
         "right": 0,
-        "top": 519
+        "top": 343
       },
       "edges32": {
         "bottom": 0,
@@ -345,9 +345,9 @@
       },
       "empty": 0,
       "empty_ink": 0,
-      "ink": 24908,
-      "ink32": 29068,
-      "painted": 54530
+      "ink": 31916,
+      "ink32": 37452,
+      "painted": 76445
     },
     "rules": {
       "bbox": [
