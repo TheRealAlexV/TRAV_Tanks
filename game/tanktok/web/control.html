@@ -10,7 +10,7 @@
      the same object as the game; nothing here forks the palette. */
   html, body { overflow: auto; background: var(--ground-deep); }
   body { height: auto; min-height: 100%; }
-  #app { display: flex; flex-direction: column; gap: 6px; padding: 6px; max-width: 1280px; }
+  #app { display: flex; flex-direction: column; gap: 6px; padding: 6px; max-width: 1440px; }
   #app > * { flex: 0 0 auto; }
 
   .bar {
@@ -22,16 +22,37 @@
   .pill[data-ok="true"] { color: var(--a); border-color: var(--a-mid); }
   .pill[data-ok="false"] { color: var(--b); border-color: var(--b-mid); }
 
-  .stats { display: flex; gap: 14px; flex-wrap: wrap; font-size: 10px; color: var(--dim); }
-  .stats b { color: var(--text); font-weight: 700; }
-  .stats .hp i { font-style: normal; color: var(--heart); }
-  .stats .hp i.off { color: var(--edge); }
+  /* A refusal is the one thing that must not be missed: it sits under the bar,
+     quotes the server's own reason, and stays until the next command. */
+  .alert {
+    display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;
+    border: 1px solid var(--b-mid); background: rgba(193, 106, 67, .14);
+    padding: 5px 8px; font-size: 11px; color: var(--b-pale);
+  }
+  .alert code { color: var(--text); background: var(--ground-deep); padding: 0 4px; }
+  .alert button { margin-left: auto; }
 
-  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
-  @media (max-width: 700px) { .cols { grid-template-columns: 1fr; } }
+  /* ---- 1. match state: the numbers read from a second monitor ------------ */
+  .live { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 6px; }
+  .live .cell {
+    border: 1px solid var(--edge); background: var(--ground);
+    padding: 6px 8px; min-height: 68px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .live .cell.turn { grid-column: span 2; }
+  @media (max-width: 560px) { .live .cell.turn { grid-column: span 1; } }
+  .live .lbl { font-size: 9px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); }
+  .live b { font-size: 25px; line-height: 1.12; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+  .live .sub { font-size: 10px; line-height: 1.35; color: var(--dim); }
+  .live .cell[data-hot="true"] b { color: var(--a); }
+  .live .cell[data-alert="true"] b { color: var(--b); }
+
+  .cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: start; }
+  @media (max-width: 860px) { .cols { grid-template-columns: 1fr; } }
 
   .group { border: 1px solid var(--edge); background: var(--ground); padding: 6px 7px; }
-  .group > .eyebrow { display: block; margin-bottom: 5px; }
+  .ghead { display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px; }
+  .ghead .eyebrow { margin-right: auto; }
   .row { display: flex; gap: 4px; align-items: center; margin: 3px 0; flex-wrap: wrap; }
   .row label { font-size: 9px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
 
@@ -57,15 +78,78 @@
   button:hover { border-color: var(--a-mid); color: var(--a-pale); }
   button[data-danger="true"] { color: var(--b-pale); border-color: var(--b-mid); }
   button[data-armed="true"] { background: var(--b-mid); color: var(--ground-deep); }
+  button:disabled, input:disabled, select:disabled {
+    opacity: .38; cursor: not-allowed; border-color: var(--edge-soft);
+  }
+  button:disabled:hover { border-color: var(--edge-soft); color: var(--text); }
+  body[data-link="down"] .group, body[data-link="down"] .live { border-color: var(--edge-soft); }
+  body[data-link="down"] .switch .switch-word,
+  body[data-link="down"] .tog { color: var(--faint); }
+
+  /* ---- a switch: state in words, glyph and border, never colour alone ---- */
+  .switch {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    width: 100%; min-height: 52px; padding: 6px 9px;
+    text-transform: none; letter-spacing: 0;
+  }
+  .switch .switch-word { font-size: 15px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+  .switch .switch-sub { font-size: 10px; color: var(--faint); line-height: 1.35; }
+  .switch[aria-checked="true"] { border-color: var(--a-mid); }
+  .switch[aria-checked="true"] .switch-word { color: var(--a); }
+  .switch[data-pending="true"] { border-style: dashed; }
+
+  /* ---- live values beside the controls that change them ------------------ */
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(158px, 1fr)); gap: 4px 12px; margin: 6px 0 2px; }
+  .field { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 1px 6px; font-size: 10px; color: var(--dim); }
+  .field > span { grid-column: 1; font-size: 9px; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); }
+  .field > span i { font-style: normal; text-transform: none; letter-spacing: 0; }
+  .field input, .field select { grid-column: 2; width: 74px; justify-self: end; }
+  .field .live { grid-column: 1 / -1; font-size: 9px; color: var(--faint); }
+  .field .live b { color: var(--dim); font-weight: 700; font-variant-numeric: tabular-nums; }
+  input[data-dirty="true"] { border-color: var(--gold); color: var(--gold); }
+
+  .note {
+    border-left: 2px solid var(--gold); background: rgba(255, 209, 92, .07);
+    padding: 4px 7px; margin: 6px 0; font-size: 10px; line-height: 1.5; color: var(--dim);
+  }
+  .note b { color: var(--gold); }
+  .note.small { border-left-color: var(--edge); background: none; margin: 4px 0 2px; }
+
+  .panes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+  .tog { text-transform: none; letter-spacing: 0; font-size: 10px; }
+  .tog .mk { color: var(--faint); }
+  .tog i { font-style: normal; color: var(--faint); font-size: 9px; margin-left: 4px; }
   /* Layout toggles: pressed is border + colour + the ●/○ mark in the label, so
      the state is never carried by colour alone. */
   .tog[aria-pressed="true"] { border-color: var(--a-mid); color: var(--a-pale); }
+  .tog[aria-pressed="true"] .mk { color: var(--a); }
   .tog[aria-pressed="false"] { color: var(--dim); }
-  .tog:disabled { opacity: .45; cursor: default; }
+
+  /* ---- players ------------------------------------------------------------ */
+  .players { display: flex; flex-direction: column; gap: 3px; max-height: 280px; overflow-y: auto; }
+  .prow { display: grid; grid-template-columns: minmax(88px, 1fr) auto auto; gap: 1px 8px; align-items: center; border: 1px solid var(--edge-soft); padding: 3px 5px; font-size: 11px; }
+  .prow[data-up="true"] { border-color: var(--a-mid); }
+  .prow .who b { color: var(--text); font-weight: 700; }
+  .prow .who .team { font-size: 9px; letter-spacing: .1em; }
+  .prow .num { color: var(--gold); font-variant-numeric: tabular-nums; }
+  .prow .num i { font-style: normal; color: var(--faint); font-size: 9px; }
+  .prow .turnmark { font-size: 9px; letter-spacing: .1em; text-transform: uppercase; color: var(--a); }
+  .prow .acts { grid-column: 1 / -1; display: flex; gap: 3px; align-items: center; flex-wrap: wrap; margin-top: 1px; }
+  .prow .acts input { width: 56px; min-height: 24px; padding: 2px 4px; }
+  .prow .acts button { padding: 2px 6px; min-height: 24px; font-size: 9px; }
+
+  /* On a narrow screen the console is still usable: every control grows to a
+     finger-sized target instead of shrinking to fit two columns. */
+  @media (max-width: 700px) {
+    button, input, select { min-height: 44px; }
+    .switch { min-height: 60px; }
+    .prow .acts input, .prow .acts button { min-height: 40px; }
+    .field input, .field select { width: 96px; }
+  }
 
   #log {
     margin: 0; padding: 4px 6px; list-style: none;
-    height: 168px; overflow-y: auto;
+    height: 150px; overflow-y: auto;
     border: 1px solid var(--edge); background: var(--ground-deep);
     font-size: 10px; line-height: 1.5;
   }
@@ -80,23 +164,21 @@
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
-<body>
+<body data-link="down">
 <div id="app">
   <div class="bar">
     <span class="eyebrow">tanktok / operator</span>
     <span class="pill" id="conn" data-ok="false">offline</span>
     <span class="pill" id="role" data-ok="false">viewer</span>
+    <span class="pill" id="bridge" data-ok="false">bridge none</span>
     <span class="pill" id="paused" hidden data-ok="false">paused</span>
     <button id="disconnect" type="button" hidden>disconnect</button>
   </div>
 
-  <div class="stats" aria-live="polite">
-    <span>turn <b id="s-turn">-</b></span>
-    <span>phase <b id="s-phase">-</b></span>
-    <span>round <b id="s-round">-</b></span>
-    <span>mode <b id="s-mode">-</b></span>
-    <span>credits <b id="s-credits">-</b></span>
-    <span class="hp" id="s-hp"></span>
+  <div id="alert" class="alert" role="status" aria-live="assertive" hidden>
+    <b id="alert-what">refused</b>
+    <span id="alert-reason"></span>
+    <button type="button" id="alert-close">dismiss</button>
   </div>
 
   <div id="gate" hidden>
@@ -108,115 +190,235 @@
     </form>
   </div>
 
+  <!-- 1. match state: read from the live 0x03 frame, never from a guess -->
+  <section class="live" aria-label="match state">
+    <div class="cell" id="c-phase">
+      <span class="lbl">phase</span>
+      <b id="s-phase">-</b>
+      <span class="sub" id="s-phase-sub">waiting for a frame</span>
+    </div>
+    <div class="cell">
+      <span class="lbl">round</span>
+      <b id="s-round">-</b>
+      <span class="sub" id="s-mode">-</span>
+    </div>
+    <div class="cell">
+      <span class="lbl">score</span>
+      <b id="s-score">-</b>
+      <span class="sub" id="s-target">-</span>
+    </div>
+    <div class="cell turn">
+      <span class="lbl">turn</span>
+      <b id="s-turn">-</b>
+      <span class="sub" id="s-turn-sub">-</span>
+    </div>
+    <div class="cell">
+      <span class="lbl">tank hp</span>
+      <b id="s-hp">-</b>
+      <span class="sub" id="s-wind">wind -</span>
+    </div>
+    <div class="cell" id="c-bots">
+      <span class="lbl">bot play</span>
+      <b id="s-bots">-</b>
+      <span class="sub" id="s-bots-sub">no frame yet</span>
+    </div>
+  </section>
+
   <div class="cols">
     <div>
-      <div class="group">
-        <span class="eyebrow">flow</span>
+      <!-- 2. bots: the switch the owner asked for, plus the tuning it reads -->
+      <section class="group" aria-labelledby="h-bots">
+        <div class="ghead">
+          <span class="eyebrow" id="h-bots">bots</span>
+          <span class="hint" id="bots-live">no frame yet</span>
+        </div>
+        <button type="button" class="switch" id="bots-sw" role="switch" aria-checked="false" data-control>
+          <span class="switch-word" id="bots-word">○ bots off</span>
+          <span class="switch-sub" id="bots-sub">state comes from the game frame</span>
+        </button>
+        <div class="fields" id="bot-fields">
+          <label class="field" for="bc-delay_min"><span>delay min <i>seconds</i></span>
+            <input id="bc-delay_min" data-bot="delay_min" type="number" min="0" max="60" step="0.5" inputmode="decimal">
+            <small class="live" data-live="delay_min">live -</small></label>
+          <label class="field" for="bc-delay_max"><span>delay max <i>seconds</i></span>
+            <input id="bc-delay_max" data-bot="delay_max" type="number" min="0" max="60" step="0.5" inputmode="decimal">
+            <small class="live" data-live="delay_max">live -</small></label>
+          <label class="field" for="bc-error_deg"><span>aim error <i>degrees</i></span>
+            <input id="bc-error_deg" data-bot="error_deg" type="number" min="0" max="30" step="0.5" inputmode="decimal">
+            <small class="live" data-live="error_deg">live -</small></label>
+          <label class="field" for="bc-power_jitter"><span>power jitter <i>0-30</i></span>
+            <input id="bc-power_jitter" data-bot="power_jitter" type="number" min="0" max="30" step="0.5" inputmode="decimal">
+            <small class="live" data-live="power_jitter">live -</small></label>
+          <label class="field" for="bc-skill_min"><span>skill min <i>0 clumsy, 3 sharp</i></span>
+            <input id="bc-skill_min" data-bot="skill_min" type="number" min="0" max="3" step="0.1" inputmode="decimal">
+            <small class="live" data-live="skill_min">live -</small></label>
+          <label class="field" for="bc-skill_max"><span>skill max <i>0 clumsy, 3 sharp</i></span>
+            <input id="bc-skill_max" data-bot="skill_max" type="number" min="0" max="3" step="0.1" inputmode="decimal">
+            <small class="live" data-live="skill_max">live -</small></label>
+        </div>
         <div class="row">
-          <button type="button" data-cmd="pause">pause</button>
-          <button type="button" data-cmd="resume">resume</button>
+          <button type="button" id="bc-apply" data-control>apply tuning</button>
+          <button type="button" id="bc-revert" data-control>restore live values</button>
+        </div>
+        <p class="hint">The server hands these to a bot before its next move, so a move already under way keeps the old numbers.</p>
+      </section>
+
+      <!-- 3. match settings: staged, never instant, and the page says so -->
+      <section class="group" aria-labelledby="h-match" style="margin-top:6px">
+        <div class="ghead">
+          <span class="eyebrow" id="h-match">match settings</span>
+          <span class="hint" id="match-live">live -</span>
+        </div>
+        <div class="fields">
+          <label class="field" for="m-hp"><span>hp per tank <i>1-5</i></span>
+            <select id="m-hp">
+              <option>1</option><option>2</option><option>3</option>
+              <option>4</option><option>5</option>
+            </select>
+            <small class="live" data-live-match="hp">live -</small></label>
+          <label class="field" for="m-rounds"><span>rounds to win <i>1-5</i></span>
+            <select id="m-rounds">
+              <option>1</option><option>2</option><option>3</option>
+              <option>4</option><option>5</option>
+            </select>
+            <small class="live" data-live-match="rounds_to_win">live -</small></label>
+          <label class="field" for="m-wind"><span>wind</span>
+            <select id="m-wind">
+              <option value="roll">roll</option>
+              <option value="off">off</option>
+              <option value="fixed">fixed</option>
+            </select>
+            <small class="live" data-live-match="wind_mode">live -</small></label>
+          <label class="field" for="m-windval" id="m-windval-field"><span>fixed wind <i>-9 to 9</i></span>
+            <input id="m-windval" type="number" min="-9" max="9" step="1" inputmode="numeric" value="0">
+            <small class="live">only when fixed</small></label>
+        </div>
+        <div class="note" id="match-note">
+          <b><span id="match-note-lead">Takes effect at the next round, never mid-shot.</span></b>
+          <span id="match-note-text">The game builds a round from these settings, so a change never lands mid-shot.</span>
+        </div>
+        <div class="row">
+          <button type="button" id="match-apply" data-control>stage for next round</button>
+          <button type="button" id="match-revert" data-control>restore live values</button>
+          <span class="hint" id="match-status" role="status"></span>
+        </div>
+      </section>
+    </div>
+
+    <div>
+      <!-- 4. demo, then 5. panes: what the OBS sources are showing -->
+      <section class="group" aria-labelledby="h-overlay">
+        <div class="ghead">
+          <span class="eyebrow" id="h-overlay">overlay</span>
+          <span class="hint">what the OBS sources show</span>
+        </div>
+        <button type="button" class="switch" id="demo-sw" role="switch" aria-checked="false" data-control>
+          <span class="switch-word" id="demo-word">○ demo off</span>
+          <span class="switch-sub" id="demo-sub">panes draw the live game</span>
+        </button>
+        <p class="note small">Demo fills every pane with example players, shells and rounds so you can inspect the fields. It is a live flag on the state frame, not a separate page.</p>
+
+        <div class="panes" id="layout-panes" aria-label="panes shown">
+          <button type="button" class="tog" data-pane="hud" aria-pressed="true" data-control><span class="mk">●</span> hud <i>score, round, turn</i></button>
+          <button type="button" class="tog" data-pane="players" aria-pressed="true" data-control><span class="mk">●</span> players <i>roster and coins</i></button>
+          <button type="button" class="tog" data-pane="notice" aria-pressed="true" data-control><span class="mk">●</span> notice <i>event ticker</i></button>
+          <button type="button" class="tog" data-pane="shells" aria-pressed="true" data-control><span class="mk">●</span> shells <i>shell menu</i></button>
+          <button type="button" class="tog" data-pane="rules" aria-pressed="true" data-control><span class="mk">●</span> rules <i>how to play</i></button>
+        </div>
+        <div class="row">
+          <button type="button" id="layout-force" class="tog" aria-pressed="false" data-control><span class="mk">○</span> show all panes</button>
+          <button type="button" id="layout-portrait" class="tog" aria-pressed="false" data-control><span class="mk">○</span> portrait game</button>
+        </div>
+        <p class="hint">“Show all panes” keeps every pane on screen even when it has nothing to say. Pane switches hide one source at a time.</p>
+      </section>
+
+      <!-- 6. players: the seat list the bridge owns -->
+      <section class="group" aria-labelledby="h-players" style="margin-top:6px">
+        <div class="ghead">
+          <span class="eyebrow" id="h-players">players</span>
+          <span class="hint" id="players-count">no roster</span>
+        </div>
+        <div id="players-list" class="players" role="list"></div>
+        <p class="hint" id="players-empty">The bridge has not published a roster yet. Seat a viewer by name or id below.</p>
+        <form class="row" id="seat-form">
+          <label for="seat-id" class="sr">viewer name or id</label>
+          <input id="seat-id" class="wide" type="text" placeholder="viewer name or id" autocomplete="off" spellcheck="false">
+          <label for="seat-team">team</label>
+          <select id="seat-team">
+            <option value="">any</option>
+            <option value="0">A</option>
+            <option value="1">B</option>
+          </select>
+          <button type="submit" data-control>seat</button>
+        </form>
+        <p class="hint">Kick unseats and banks the coins. Credits change the ledger the bridge owns; the frame is the receipt.</p>
+      </section>
+    </div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <section class="group" aria-labelledby="h-flow">
+        <div class="ghead"><span class="eyebrow" id="h-flow">flow</span></div>
+        <div class="row">
+          <button type="button" data-cmd="pause" data-control>pause</button>
+          <button type="button" data-cmd="resume" data-control>resume</button>
           <label for="mode-value">mode</label>
-          <select id="mode-value"><option value="two">two</option><option value="single">single</option></select>
-          <button type="button" data-cmd="mode">switch</button>
+          <select id="mode-value">
+            <option value="two">two</option>
+            <option value="single">single</option>
+          </select>
+          <button type="button" data-cmd="mode" data-control>switch mode</button>
         </div>
         <div class="row">
           <label for="tk-i">tank</label>
           <input id="tk-i" type="number" min="0" max="1" step="1" value="0">
-          <button type="button" data-cmd="takeover">takeover</button>
-          <button type="button" data-cmd="release">release</button>
-          <span class="hint">then aim / power / fire below</span>
+          <button type="button" data-cmd="takeover" data-control>takeover</button>
+          <button type="button" data-cmd="release" data-control>release</button>
+          <span class="hint">then drive with aim / power / fire</span>
         </div>
         <div class="row">
           <label for="aim">aim</label>
           <input id="aim" type="number" min="2" max="178" step="1" value="90">
           <label for="pow">power</label>
           <input id="pow" type="number" min="10" max="100" step="1" value="80">
-          <button type="button" id="drive-aim">aim</button>
-          <button type="button" id="drive-fire">fire</button>
+          <button type="button" id="drive-aim" data-control>aim</button>
+          <button type="button" id="drive-fire" data-control>fire</button>
         </div>
-      </div>
-
-      <div class="group">
-        <span class="eyebrow">inject</span>
         <form class="row" id="inject-form">
           <label for="inject-text" class="sr">chat line</label>
           <input id="inject-text" class="wide" type="text" placeholder="a:78 p:90 fire!" autocomplete="off" spellcheck="false">
-          <button type="submit">run</button>
+          <button type="submit" data-control>inject</button>
         </form>
-      </div>
-
-      <div class="group">
-        <span class="eyebrow">effects</span>
         <div class="row">
           <label for="eff-i">tank</label>
           <input id="eff-i" type="number" min="0" max="1" step="1" value="0">
           <label for="eff-amount">hp</label>
           <input id="eff-amount" type="number" min="1" max="99" step="1" value="1">
-          <button type="button" id="eff-heal">heal</button>
-        </div>
-        <div class="row">
+          <button type="button" id="eff-heal" data-control>heal</button>
           <label for="eff-key">shell</label>
           <input id="eff-key" type="text" value="eventhorizon" autocomplete="off" spellcheck="false">
-          <button type="button" id="eff-shell">grant</button>
-          <button type="button" id="eff-special">special round</button>
-        </div>
-      </div>
-
-      <div class="group" id="layout-group">
-        <span class="eyebrow">layout <span class="hint">(portrait panes)</span></span>
-        <div class="row">
-          <button type="button" id="layout-force" class="tog" aria-pressed="false">○ show all panes</button>
-          <button type="button" id="layout-portrait" class="tog" aria-pressed="false">○ portrait game</button>
-        </div>
-        <div class="row" id="layout-panes">
-          <button type="button" class="tog" data-pane="hud" aria-pressed="true">● hud</button>
-          <button type="button" class="tog" data-pane="players" aria-pressed="true">● players</button>
-          <button type="button" class="tog" data-pane="notice" aria-pressed="true">● notice</button>
-          <button type="button" class="tog" data-pane="shells" aria-pressed="true">● shells</button>
-          <button type="button" class="tog" data-pane="rules" aria-pressed="true">● rules</button>
-        </div>
-      </div>
-    </div>
-
-    <div>
-      <div class="group">
-        <span class="eyebrow">ledger / menu <span class="hint">(bridge)</span></span>
-        <div class="row">
-          <label for="user">user</label>
-          <input id="user" class="wide" type="text" placeholder="tiktok user id" autocomplete="off" spellcheck="false">
-          <label for="u-team">team</label>
-          <input id="u-team" type="number" min="0" max="1" step="1" value="0">
-        </div>
-        <div class="row">
-          <button type="button" data-cmd="seat">seat</button>
-          <button type="button" data-cmd="kick" data-danger="true">kick</button>
-        </div>
-        <div class="row">
-          <label for="cr-amount">credits</label>
-          <input id="cr-amount" type="number" min="1" step="1" value="1">
-          <button type="button" id="cr-set">set</button>
-          <button type="button" id="cr-add">add</button>
+          <button type="button" id="eff-shell" data-control>grant</button>
+          <button type="button" id="eff-special" data-control>special round</button>
         </div>
         <div class="row">
           <label for="reset-scope">reset</label>
-          <select id="reset-scope"><option value="ledger">ledger</option><option value="likes">likes</option><option value="all">all</option></select>
-          <button type="button" data-cmd="reset" data-danger="true">reset</button>
+          <select id="reset-scope">
+            <option value="ledger">ledger</option>
+            <option value="likes">likes</option>
+            <option value="all">all</option>
+          </select>
+          <button type="button" data-cmd="reset" data-danger="true" data-control>reset</button>
+          <button type="button" data-cmd="ffa" data-danger="true" data-control id="ffa-btn" aria-pressed="false">free for all</button>
         </div>
-      </div>
+      </section>
+    </div>
 
-      <div class="group">
-        <span class="eyebrow">economy</span>
-        <div class="row">
-          <label for="ffa-btn">free for all</label>
-          <button type="button" id="ffa-btn" data-cmd="ffa" data-danger="true" aria-pressed="false">FFA: OFF</button>
-        </div>
-        <div class="row"><span class="hint" id="ffa-hint">1 like seats, 1 like buys a turn; coins untouched.</span></div>
-      </div>
-
-      <div class="group">
-        <span class="eyebrow">replies <span class="hint">(last 20)</span></span>
+    <div>
+      <section class="group" aria-labelledby="h-log">
+        <div class="ghead"><span class="eyebrow" id="h-log">replies</span><span class="hint">last 20</span></div>
         <ul id="log" role="log" aria-live="polite" aria-relevant="additions"></ul>
-      </div>
+      </section>
     </div>
   </div>
 </div>
@@ -227,12 +429,20 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var log = $("log");
-  var state = { role: "viewer", paused: false, takeover: null, ffa: false,
-                // Mirrors the server defaults until the first 0x03 arrives; the
-                // frame then overwrites it, so the panel can never drift.
-                layout: { force: false, portrait: false,
-                          panes: { hud: true, players: true,
-                          notice: true, shells: true, rules: true } } };
+  var BOT_KEYS = ["delay_min", "delay_max", "error_deg", "power_jitter", "skill_min", "skill_max"];
+  var state = {
+    role: "viewer", link: false, paused: false, takeover: null,
+    // Mirrors the server defaults until the first 0x03 arrives; the frame then
+    // overwrites it, so the panel can never drift from the game.
+    layout: { force: false, portrait: false, demo: false,
+              panes: { hud: true, players: true, notice: true, shells: true, rules: true } },
+    botsOn: null, botCfg: null, matchCfg: null, bots: [],
+    tanks: [], viewers: [], turn: null, phase: "", round: null, wins: [0, 0], ffa: false,
+    finished: false, mode: "", wind: null, target: null, aim: null, power: null,
+    deadline: null, bridgeSeen: false, bridgeNow: null, skew: null, lastServer: null
+  };
+  var dirtyBot = {};
+  var dirtyMatch = {};
 
   function stamp() {
     var d = new Date();
@@ -256,6 +466,19 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  /* A refusal keeps the server's own words. Nothing is reverted here because
+     nothing is ever set ahead of the frame: the panel only ever echoes truth. */
+  function raise(what, reason) {
+    $("alert-what").textContent = what + " refused";
+    $("alert-reason").textContent = "reason: ";
+    var code = document.createElement("code");
+    code.textContent = String(reason == null || reason === "" ? "no reason given" : reason);
+    $("alert-reason").appendChild(code);
+    $("alert").hidden = false;
+  }
+  function clearAlert() { $("alert").hidden = true; }
+  $("alert-close").addEventListener("click", clearAlert);
+
   // ---- token: read from the URL, then wiped from the address bar -----------
   var token = new URLSearchParams(location.search).get("op") || "";
   if (token) {
@@ -264,6 +487,7 @@
 
   var ws = null;
   var retry = 0;
+  var pending = {};      // cmd -> { el, timer }
 
   function connect() {
     var proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -276,16 +500,23 @@
     ws.onopen = function () {
       retry = 0;
       setConn("online", true);
+      state.link = true;
       $("gate").hidden = true;
       $("disconnect").hidden = false;
       $("token").value = "";
       ws.send(JSON.stringify({ t: "auth", token: token }));
+      syncEnabled();
     };
     ws.onclose = function () {
       ws = null;
+      state.link = false;
+      state.role = "viewer";
+      $("role").textContent = "viewer";
+      $("role").setAttribute("data-ok", "false");
       setConn("offline", false);
       $("disconnect").hidden = true;
       if (!token) { $("gate").hidden = false; }
+      syncEnabled();
       retry = Math.min(retry + 1, 6);
       setTimeout(function () { if (!ws) { connect(); } }, 400 * retry);
     };
@@ -302,238 +533,660 @@
     var el = $("conn");
     el.textContent = text;
     el.setAttribute("data-ok", ok ? "true" : "false");
+    document.body.setAttribute("data-link", ok ? "up" : "down");
+  }
+
+  function canOperate() { return state.link && state.role === "operator"; }
+
+  /* One gate for every control: a control that cannot reach the game must not
+     look like it can. Disabled is real, so Tab skips it and it cannot fire. */
+  function syncEnabled() {
+    var ok = canOperate();
+    var all = document.querySelectorAll("[data-control]");
+    for (var i = 0; i < all.length; i++) { all[i].disabled = !ok; }
+  }
+
+  function send(payload) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      raise(payload.t || "command", "the socket is down"); return false;
+    }
+    if (state.role !== "operator") {
+      raise(payload.t || "command", "this page is not an authenticated operator"); return false;
+    }
+    clearAlert();
+    var p = {};
+    Object.keys(payload).forEach(function (k) { if (payload[k] !== undefined) { p[k] = payload[k]; } });
+    ws.send(JSON.stringify(p));
+    return true;
+  }
+
+  /* A switch shows "sending" until the server answers; the answer is either a
+     reply or a frame, and the frame is what decides the drawn state. */
+  function markPending(cmd, el) {
+    if (!el) { return; }
+    el.setAttribute("data-pending", "true");
+    if (pending[cmd] && pending[cmd].timer) { clearTimeout(pending[cmd].timer); }
+    pending[cmd] = { el: el, timer: setTimeout(function () {
+      if (pending[cmd] && pending[cmd].el === el) {
+        el.removeAttribute("data-pending");
+        raise(cmd, "no answer from the server in 5 s");
+      }
+      delete pending[cmd];
+    }, 5000) };
+  }
+  function settle(cmd) {
+    var p = pending[cmd];
+    if (!p) { return; }
+    if (p.timer) { clearTimeout(p.timer); }
+    if (p.el) { p.el.removeAttribute("data-pending"); }
+    delete pending[cmd];
   }
 
   function onText(raw) {
     var msg;
     try { msg = JSON.parse(raw); } catch (e) { return; }
-    if (msg && typeof msg.ok === "boolean" && ("operator" in msg)) {
+    if (!msg || typeof msg.ok !== "boolean") { return; }
+
+    if ("operator" in msg) {
       state.role = msg.operator ? "operator" : "viewer";
       $("role").textContent = state.role;
       $("role").setAttribute("data-ok", msg.operator ? "true" : "false");
+      if (!msg.operator) {
+        raise("token", "refused by the server");
+        $("gate").hidden = false;
+      }
+      playersSig = "";
+      syncEnabled();
+      renderPlayers();
       addLog("auth", { ok: msg.ok, operator: msg.operator });
       return;
     }
-    if (msg && typeof msg.ok === "boolean") {
-      if ("paused" in msg) {
-        state.paused = !!msg.paused;
-        $("paused").hidden = !state.paused;
-      }
-      if ("takeover" in msg) {
-        state.takeover = msg.takeover;
-        addLog("takeover", msg.takeover === null ? "released" : msg.takeover);
-        return;
-      }
-      if ("layout" in msg) { applyLayout(msg.layout); }
-      addLog("reply", msg);
+
+    settle(msg.cmd);
+    clearAlert();
+    if (!msg.ok) {
+      raise(msg.cmd || "command", msg.reason + (msg.field ? " (" + msg.field + ")" : ""));
     }
+    if ("paused" in msg) {
+      state.paused = !!msg.paused;
+      $("paused").hidden = !state.paused;
+    }
+    if ("takeover" in msg) {
+      state.takeover = msg.takeover;
+      addLog("takeover", msg.takeover === null ? "released" : msg.takeover);
+      return;
+    }
+    if ("layout" in msg) { applyLayout(msg.layout); }
+    if (msg.ok && msg.cmd === "botcfg") {
+      BOT_KEYS.forEach(function (k) { delete dirtyBot[k]; });
+      if (msg.bot_cfg) { state.botCfg = msg.bot_cfg; renderBots(); }
+    }
+    if (msg.ok && msg.cmd === "match") {
+      if (msg.match_cfg) { state.matchCfg = msg.match_cfg; }
+      dirtyMatch = {};
+      if (msg.applied === "next-round") {
+        $("match-status").textContent = "staged · takes effect at the next round";
+      }
+      renderMatchSettings();
+    }
+    if (msg.ok && msg.cmd === "bots" && typeof msg.bots_on === "boolean") {
+      state.botsOn = msg.bots_on;
+      renderBots();
+    }
+    addLog("reply", msg);
   }
 
   function onState(bytes) {
     var s;
     try { s = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) { return; }
     if (!s) { return; }
-    $("s-turn").textContent = s.turn === undefined ? "-" : s.turn;
-    $("s-phase").textContent = s.phase || "-";
-    $("s-round").textContent = s.round === undefined ? "-" : s.round;
-    $("s-mode").textContent = (s.mode || "-") + (s.ffa ? " · FFA" : "");
-    $("s-credits").textContent = s.credits === undefined ? "n/a" : s.credits;
-    state.ffa = !!s.ffa;
-    ffaLabel(state.ffa);
-    var hp = $("s-hp");
-    hp.textContent = "";
-    (s.tanks || []).forEach(function (t, n) {
-      var span = document.createElement("span");
-      span.style.marginRight = "10px";
-      var max = t.max_hp || 0;
-      var on = Math.max(0, Math.min(max, t.hp || 0));
-      var label = document.createElement("b");
-      label.textContent = "#" + t.index + " ";
-      var hearts = document.createElement("i");
-      hearts.textContent = "\u2665".repeat(on) + "\u2665".repeat(Math.max(0, max - on));
-      if (max && on < max) { hearts.style.color = "var(--edge)"; }
-      span.appendChild(label);
-      span.appendChild(hearts);
-      hp.appendChild(span);
+
+    state.phase = typeof s.phase === "string" ? s.phase : "";
+    state.round = s.round;
+    state.wins = Array.isArray(s.wins) ? s.wins : [0, 0];
+    state.finished = !!s.finished;
+    state.mode = s.mode || "";
+    state.turn = typeof s.turn === "number" ? s.turn : null;
+    state.tanks = Array.isArray(s.tanks) ? s.tanks : [];
+    state.viewers = Array.isArray(s.viewers) ? s.viewers : [];
+    state.wind = typeof s.wind === "number" ? s.wind : null;
+    state.aim = typeof s.aim === "number" ? s.aim : null;
+    state.power = typeof s.power === "number" ? s.power : null;
+    state.deadline = typeof s.deadline === "number" ? s.deadline : null;
+    // The server sends ``takeover`` only while one is active, so its absence in
+    // a frame is the truth: nobody holds the tank by hand.
+    state.takeover = typeof s.takeover === "number" ? s.takeover : null;
+    state.ffa = s.ffa === true;
+    if (typeof s.bots_on === "boolean") { state.botsOn = s.bots_on; }
+    if (s.bot_cfg && typeof s.bot_cfg === "object") { state.botCfg = s.bot_cfg; }
+    if (s.match_cfg && typeof s.match_cfg === "object") {
+      state.matchCfg = s.match_cfg;
+      state.target = s.match_cfg.rounds_to_win;
+    }
+    if (Array.isArray(s.bots)) { state.bots = s.bots; }
+    if (s.layout && typeof s.layout === "object") { applyLayout(s.layout); }
+
+    noteBridge(s);
+    renderLive();
+    renderBots();
+    renderOverlay();
+    renderPlayers();
+  }
+
+  /* ------------------------------------------------------------------ clock --
+   * The bridge stamps each frame with its own clock. A frozen stamp means the
+   * bridge stopped publishing, which the game server cannot tell us directly. */
+  function noteBridge(s) {
+    if (typeof s.now !== "number") { return; }
+    var raw = s.now - Date.now();
+    if (state.lastServer != null && s.now < state.lastServer - 5000) { state.skew = raw; }
+    else if (state.skew == null || raw > state.skew) { state.skew = raw; }
+    state.lastServer = s.now;
+    state.bridgeNow = s.now;
+    state.bridgeSeen = true;
+  }
+  function bridgeLive() {
+    if (!state.bridgeSeen) { return false; }
+    return (Date.now() + (state.skew || 0)) - state.bridgeNow < 6000;
+  }
+
+  /* --------------------------------------------------------------- 1. match -- */
+  function fmt(n) {
+    if (n == null || isNaN(n)) { return "-"; }
+    return Number.isInteger(Number(n)) ? String(n) : String(Math.round(Number(n) * 10) / 10);
+  }
+  function teamName(team) { return team === 1 ? "B" : "A"; }
+
+  /* The server refuses settings while a battle scene is on top. That is the
+     same question as "is this phase a battle phase", so the panel answers it
+     from the frame instead of guessing from a timer. */
+  var BETWEEN = { RESULT: 1, INTERLUDE: 1, INTRO: 1 };
+  function inRound() { return !!state.phase && !BETWEEN[state.phase]; }
+
+  function turnOwner() {
+    if (state.turn == null) { return { main: "-", sub: "no turn in the frame" }; }
+    var tank = state.tanks[state.turn];
+    var team = tank ? "team " + teamName(tank.team) : "tank " + state.turn;
+    var viewer = null;
+    for (var i = 0; i < state.viewers.length; i++) {
+      if (state.viewers[i] && state.viewers[i].up === true) { viewer = state.viewers[i]; break; }
+    }
+    if (!inRound()) { return { main: "-", sub: "between rounds · " + team }; }
+    if (state.takeover === state.turn) {
+      return { main: "operator", sub: "you hold " + team + " · " + state.turn };
+    }
+    if (viewer) {
+      return { main: viewer.name || "viewer", sub: "viewer · " + team };
+    }
+    if (state.bots[state.turn]) {
+      return { main: "bot", sub: "no viewer holds " + team };
+    }
+    return { main: "waiting", sub: "nobody holds " + team };
+  }
+
+  function renderLive() {
+    $("s-phase").textContent = state.phase || "-";
+    $("c-phase").setAttribute("data-alert", state.finished ? "true" : "false");
+    $("s-phase-sub").textContent = state.finished ? "match over"
+      : inRound() ? "round live" : "between rounds";
+
+    $("s-round").textContent = state.round == null ? "-" : state.round;
+    $("s-mode").textContent = (state.mode || "-") + (state.paused ? " · paused" : "");
+
+    $("s-score").textContent = fmt(state.wins[0]) + " – " + fmt(state.wins[1]);
+    var target = state.matchCfg ? state.matchCfg.rounds_to_win : state.target;
+    $("s-target").textContent = target ? "A · B, first to " + target : "A · B";
+
+    var owner = turnOwner();
+    $("s-turn").textContent = owner.main;
+    var sub = owner.sub;
+    if (state.deadline && inRound()) {
+      var left = Math.max(0, Math.round(((state.deadline - (Date.now() + (state.skew || 0))) / 1000)));
+      if (left > 0) { sub += " · " + left + "s on the clock"; }
+    }
+    $("s-turn-sub").textContent = sub;
+    $("c-phase").setAttribute("data-hot", inRound() && owner.main !== "-" ? "true" : "false");
+
+    var hp = ["A", "B"].map(function (name, team) {
+      var tanks = state.tanks.filter(function (t) { return t && (t.team === team || t.team === name); });
+      if (!tanks.length) { return name + " -"; }
+      return name + " " + tanks.map(function (t) { return t.alive ? fmt(t.hp) : "out"; }).join("/");
     });
-    if (s.layout) { applyLayout(s.layout); }
+    $("s-hp").textContent = state.tanks.length ? hp.join("  ") : "-";
+    $("s-wind").textContent = "wind " + (state.wind == null ? "-" : fmt(state.wind));
+
+    var on = state.botsOn === true;
+    $("s-bots").textContent = state.botsOn == null ? "-" : (on ? "on" : "off");
+    $("c-bots").setAttribute("data-hot", on ? "true" : "false");
+    var driving = state.bots.filter(Boolean).length;
+    $("s-bots-sub").textContent = state.botCfg
+      ? driving + (driving === 1 ? " tank" : " tanks") + " driven by a bot"
+      : "no frame yet";
+
+    var ffa = $("ffa-btn");
+    ffa.setAttribute("aria-pressed", state.ffa ? "true" : "false");
+    if (ffa.getAttribute("data-armed") !== "true") {
+      ffa.textContent = "free for all: " + (state.ffa ? "on" : "off");
+    }
+
+    renderMatchSettings();
   }
 
-  // ---- sending -------------------------------------------------------------
-  function send(obj) {
-    if (!ws || ws.readyState !== 1) { addLog("offline", null); return false; }
-    ws.send(JSON.stringify(obj));
-    return true;
+  /* ---------------------------------------------------------------- 2. bots -- */
+  function renderBots() {
+    var sw = $("bots-sw");
+    var on = state.botsOn === true;
+    var unknown = state.botsOn == null;
+    sw.setAttribute("aria-checked", unknown ? "false" : (on ? "true" : "false"));
+    $("bots-word").textContent = unknown ? "○ state unknown" : (on ? "● bots on" : "○ bots off");
+    $("bots-sub").textContent = unknown
+      ? "waiting for the game frame"
+      : on ? "a bot moves and fires for any tank no viewer holds"
+           : "no bot will aim, move or fire";
+
+    var cfg = state.botCfg || {};
+    var attached = state.bots.filter(Boolean).length;
+    $("bots-live").textContent = state.botCfg
+      ? attached + " of " + state.tanks.length + " tanks bot-driven now"
+      : "no frame yet";
+
+    BOT_KEYS.forEach(function (k) {
+      var input = document.querySelector('input[data-bot="' + k + '"]');
+      var live = document.querySelector('[data-live="' + k + '"]');
+      var v = cfg[k];
+      if (live) { live.textContent = v === undefined ? "live -" : "live " + fmt(v); }
+      if (!input) { return; }
+      if (v !== undefined && !dirtyBot[k] && document.activeElement !== input) {
+        input.value = String(v);
+      }
+      input.setAttribute("data-dirty", dirtyBot[k] ? "true" : "false");
+    });
   }
 
-  function cmd(kind, extra, label) {
-    var payload = { t: kind };
-    if (extra) { Object.keys(extra).forEach(function (k) { payload[k] = extra[k]; }); }
-    if (send(payload)) { addLog("sent " + label, payload); }
+  function applyBotCfg() {
+    var payload = { t: "botcfg" };
+    var blank = 0;
+    var bad = null;
+    BOT_KEYS.forEach(function (k) {
+      var input = document.querySelector('input[data-bot="' + k + '"]');
+      var raw = (input.value || "").trim();
+      if (raw === "") { blank += 1; return; }
+      var n = Number(raw);
+      if (!isFinite(n)) { bad = k; return; }
+      payload[k] = n;
+    });
+    if (bad) { raise("botcfg", "a number is needed for " + bad); return; }
+    if (blank === BOT_KEYS.length) { raise("botcfg", "no values to send"); return; }
+    if (send(payload)) { markPending("botcfg", $("bc-apply")); }
   }
 
+  BOT_KEYS.forEach(function (k) {
+    var input = document.querySelector('input[data-bot="' + k + '"]');
+    input.addEventListener("input", function () {
+      dirtyBot[k] = true;
+      input.setAttribute("data-dirty", "true");
+    });
+  });
+  $("bc-apply").addEventListener("click", applyBotCfg);
+  $("bc-revert").addEventListener("click", function () {
+    dirtyBot = {};
+    renderBots();
+  });
+
+  /* --------------------------------------------------------------- 3. match -- */
+  function renderMatchSettings() {
+    var cfg = state.matchCfg;
+    var m = cfg || {};
+    if (!cfg) {
+      $("match-live").textContent = "no frame yet";
+      return;
+    }
+    $("match-live").textContent = "live: hp " + fmt(m.hp) +
+      " · first to " + fmt(m.rounds_to_win) +
+      " · wind " + (m.wind_mode === undefined ? "-" : (typeof m.wind_mode === "number" ? "fixed " + fmt(m.wind_mode) : m.wind_mode));
+
+    if (!dirtyMatch.hp) { $("m-hp").value = String(m.hp); }
+    if (!dirtyMatch.rounds) { $("m-rounds").value = String(m.rounds_to_win); }
+    if (!dirtyMatch.wind) {
+      if (typeof m.wind_mode === "number") {
+        $("m-wind").value = "fixed";
+        $("m-windval").value = String(m.wind_mode);
+      } else {
+        $("m-wind").value = m.wind_mode === "off" ? "off" : "roll";
+      }
+    }
+    $("m-hp").setAttribute("data-dirty", dirtyMatch.hp ? "true" : "false");
+    $("m-rounds").setAttribute("data-dirty", dirtyMatch.rounds ? "true" : "false");
+    $("m-wind").setAttribute("data-dirty", dirtyMatch.wind ? "true" : "false");
+    $("m-windval-field").style.display = $("m-wind").value === "fixed" ? "" : "none";
+
+    // These settings build the next round; a round in flight is refused. The
+    // frame only says where the game stood a moment ago, so the note reports it
+    // as an observation and never as a promise that this click will land.
+    var live = inRound();
+    $("match-note-lead").textContent = "Takes effect at the next round, never mid-shot.";
+    $("match-note-text").textContent = live
+      ? "The frame says a round is in flight now, so the server will refuse this until the result screen."
+      : "The frame says you are between rounds. Stage it and the game builds the next round from it.";
+  }
+
+  function applyMatch() {
+    var windSel = $("m-wind").value;
+    var payload = {
+      t: "match",
+      hp: Number($("m-hp").value),
+      rounds_to_win: Number($("m-rounds").value)
+    };
+    if (windSel === "fixed") {
+      payload.wind = Number($("m-windval").value);
+    } else {
+      payload.wind = windSel;
+    }
+    if (send(payload)) { markPending("match", $("match-apply")); }
+  }
+
+  ["m-hp", "m-rounds", "m-wind", "m-windval"].forEach(function (id) {
+    $(id).addEventListener("input", function () {
+      if (id === "m-windval") { dirtyMatch.wind = true; }
+      else if (id === "m-hp") { dirtyMatch.hp = true; }
+      else if (id === "m-rounds") { dirtyMatch.rounds = true; }
+      else { dirtyMatch.wind = true; }
+      renderMatchSettings();
+      $("match-status").textContent = "";
+    });
+  });
+  $("match-apply").addEventListener("click", applyMatch);
+  $("match-revert").addEventListener("click", function () {
+    dirtyMatch = {};
+    $("match-status").textContent = "";
+    renderMatchSettings();
+  });
+
+  /* --------------------------------------------------------- 4/5. overlay --- */
+  function applyLayout(l) {
+    if (!l || typeof l !== "object") { return; }
+    state.layout.force = !!l.force;
+    state.layout.portrait = !!l.portrait;
+    state.layout.demo = !!l.demo;
+    if (l.panes && typeof l.panes === "object") {
+      Object.keys(l.panes).forEach(function (k) { state.layout.panes[k] = !!l.panes[k]; });
+    }
+    renderOverlay();
+  }
+
+  function renderOverlay() {
+    var l = state.layout;
+    var demo = l.demo === true;
+    var sw = $("demo-sw");
+    sw.setAttribute("aria-checked", demo ? "true" : "false");
+    $("demo-word").textContent = demo ? "● demo on" : "○ demo off";
+    $("demo-sub").textContent = demo
+      ? "every pane is drawing example data"
+      : "panes draw the live game";
+
+    var paneButtons = document.querySelectorAll("#layout-panes button[data-pane]");
+    for (var i = 0; i < paneButtons.length; i++) {
+      var id = paneButtons[i].getAttribute("data-pane");
+      var on = l.panes[id] !== false;
+      paneButtons[i].setAttribute("aria-pressed", on ? "true" : "false");
+      paneButtons[i].querySelector(".mk").textContent = on ? "●" : "○";
+    }
+    var force = $("layout-force");
+    force.setAttribute("aria-pressed", l.force ? "true" : "false");
+    force.querySelector(".mk").textContent = l.force ? "●" : "○";
+    var portrait = $("layout-portrait");
+    portrait.setAttribute("aria-pressed", l.portrait ? "true" : "false");
+    portrait.querySelector(".mk").textContent = l.portrait ? "●" : "○";
+  }
+
+  $("demo-sw").addEventListener("click", function () {
+    var next = state.layout.demo !== true;
+    if (!send({ t: "layout", demo: next })) { return; }
+    markPending("layout", $("demo-sw"));
+    // The pane runtime in web/m reads the demo flag at the top level of the
+    // frame (it looks for st.demo, not st.layout.demo), so the switch also
+    // mirrors its value into the overlay. Removing this line is safe only
+    // once the panes read layout.demo, which is where the server publishes it.
+    ws.send(JSON.stringify({ t: "overlay", data: { demo: next } }));
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("#layout-panes button[data-pane]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var id = btn.getAttribute("data-pane");
+      var panes = {};
+      panes[id] = state.layout.panes[id] === false;
+      if (send({ t: "layout", panes: panes })) { markPending("layout", btn); }
+    });
+  });
+  $("layout-force").addEventListener("click", function () {
+    if (send({ t: "layout", force: !state.layout.force })) {
+      markPending("layout", $("layout-force"));
+    }
+  });
+  $("layout-portrait").addEventListener("click", function () {
+    if (send({ t: "layout", portrait: !state.layout.portrait })) {
+      markPending("layout", $("layout-portrait"));
+    }
+  });
+  $("bots-sw").addEventListener("click", function () {
+    if (send({ t: "bots", on: !(state.botsOn === true) })) {
+      markPending("bots", $("bots-sw"));
+    }
+  });
+
+  /* -------------------------------------------------------------- 6. players -- */
+  var playersSig = "";
+
+  function renderPlayers() {
+    var viewers = state.viewers;
+    var sig = JSON.stringify(viewers.map(function (v) {
+      return [v && v.id, v && v.name, v && v.coins, v && v.credits, v && v.team, v && v.up, v && v.bot];
+    }));
+    $("players-count").textContent = viewers.length
+      ? viewers.length + (viewers.length === 1 ? " on the roster" : " on the roster")
+      : "no roster";
+    $("players-empty").hidden = viewers.length > 0;
+    if (sig === playersSig) { return; }
+    // Never rebuild under the operator's cursor: a 4 Hz frame would eat the
+    // credits field they are typing in.
+    if ($("players-list").contains(document.activeElement)) { return; }
+    playersSig = sig;
+
+    var list = $("players-list");
+    list.textContent = "";
+    viewers.forEach(function (v) {
+      if (!v || typeof v !== "object") { return; }
+      var row = document.createElement("div");
+      row.className = "prow";
+      row.setAttribute("role", "listitem");
+      row.setAttribute("data-up", v.up === true ? "true" : "false");
+
+      var who = document.createElement("span");
+      who.className = "who";
+      var name = document.createElement("b");
+      name.textContent = v.name || v.id || "viewer";
+      who.appendChild(name);
+      who.appendChild(document.createTextNode(" "));
+      var team = document.createElement("span");
+      team.className = "team " + (v.team === 1 ? "t-b" : "t-a");
+      team.textContent = v.team === 1 ? "B" : "A";
+      who.appendChild(team);
+      row.appendChild(who);
+
+      var coins = document.createElement("span");
+      coins.className = "num";
+      coins.appendChild(document.createTextNode(fmt(v.coins)));
+      var ci = document.createElement("i");
+      ci.textContent = " coins";
+      coins.appendChild(ci);
+      if (typeof v.credits === "number" && v.credits !== v.coins) {
+        coins.appendChild(document.createTextNode(" · " + fmt(v.credits) + " credits"));
+      }
+      row.appendChild(coins);
+
+      var mark = document.createElement("span");
+      mark.className = "turnmark";
+      mark.textContent = v.up === true ? "● turn" : (v.bot ? "bot" : "");
+      row.appendChild(mark);
+
+      var acts = document.createElement("span");
+      acts.className = "acts";
+      var amt = document.createElement("input");
+      amt.type = "number";
+      amt.min = "0";
+      amt.step = "1";
+      amt.value = "5";
+      amt.setAttribute("inputmode", "numeric");
+      amt.setAttribute("aria-label", "credits amount for " + (v.name || v.id || "viewer"));
+      amt.setAttribute("data-control", "");
+      amt.disabled = !canOperate();
+      acts.appendChild(amt);
+
+      [["add", "add"], ["set", "set"], ["kick", "kick"]].forEach(function (pair) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.textContent = pair[1];
+        b.setAttribute("data-act", pair[0]);
+        b.setAttribute("data-user", String(v.id || ""));
+        if (pair[0] === "kick") { b.setAttribute("data-danger", "true"); }
+        b.setAttribute("data-control", "");
+        b.disabled = !canOperate();
+        acts.appendChild(b);
+      });
+      row.appendChild(acts);
+      list.appendChild(row);
+    });
+  }
+
+  $("players-list").addEventListener("click", function (ev) {
+    var btn = ev.target.closest ? ev.target.closest("button[data-act]") : null;
+    if (!btn) { return; }
+    var user = btn.getAttribute("data-user");
+    var act = btn.getAttribute("data-act");
+    var cmd = act === "kick" ? "kick" : "credits";
+    if (btn.getAttribute("data-danger") === "true" && btn.getAttribute("data-armed") !== "true") {
+      btn.setAttribute("data-armed", "true");
+      btn.textContent = "confirm " + act;
+      setTimeout(function () {
+        btn.removeAttribute("data-armed");
+        btn.textContent = act;
+      }, 3000);
+      return;
+    }
+    btn.removeAttribute("data-armed");
+    btn.textContent = act;
+    if (act === "kick") { send({ t: "kick", user: user }); return; }
+    var row = btn.parentNode;
+    var amt = Number(row.querySelector("input").value);
+    if (!isFinite(amt)) { raise("credits", "the amount needs a number"); return; }
+    send({ t: "credits", user: user, mode: act, amount: amt });
+  });
+
+  $("seat-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var id = ($("seat-id").value || "").trim();
+    if (!id) { raise("seat", "a viewer name or id is needed"); return; }
+    var team = $("seat-team").value;
+    var payload = { t: "seat", user: id };
+    if (team !== "") { payload.team = Number(team); }
+    send(payload);
+  });
+
+  /* ---------------------------------------------------------------- flow ----- */
   function num(id) { var v = Number($(id).value); return isFinite(v) ? v : null; }
-  function text(id) { return ($(id).value || "").trim(); }
 
-  function tankArgs() {
+  function takeoverTank() {
     var i = num("tk-i");
-    return i === null ? {} : { i: i };
+    return i == null ? null : i;
   }
 
-  // ---- buttons -------------------------------------------------------------
-  // The FFA button is the one control whose label is state, not its own name.
-  function ffaLabel(on) {
-    var b = $("ffa-btn");
-    if (!b) { return; }
-    b.textContent = on ? "FFA: ON" : "FFA: OFF";
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-  }
+  $("inject-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var line = ($("inject-text").value || "").trim();
+    if (!line) { raise("inject", "a chat line is needed"); return; }
+    send({ t: "inject", text: line });
+  });
 
-  var handlers = {
-    pause: function () { cmd("pause", {}, "pause"); },
-    resume: function () { cmd("resume", {}, "resume"); },
-    takeover: function () { cmd("takeover", tankArgs(), "takeover"); },
-    release: function () { cmd("release", {}, "release"); },
-    mode: function () { cmd("mode", { value: $("mode-value").value }, "mode"); },
-    seat: function () {
-      var args = { user_id: text("user") };
-      var team = num("u-team");
-      if (team !== null) { args.team = team; }
-      cmd("seat", args, "seat");
-    },
-    kick: function () { cmd("kick", { user_id: text("user") }, "kick"); },
-    ffa: function () { cmd("ffa", {}, "ffa"); },
-    reset: function () { cmd("reset", { scope: $("reset-scope").value }, "reset"); }
-  };
+  $("drive-aim").addEventListener("click", function () {
+    var i = takeoverTank();
+    send({ t: "aim", i: i, a: num("aim") });
+  });
+  $("drive-fire").addEventListener("click", function () {
+    var i = takeoverTank();
+    send({ t: "fire", i: i });
+  });
+  $("eff-heal").addEventListener("click", function () {
+    send({ t: "effect", kind: "heal", i: num("eff-i"), amount: num("eff-amount") });
+  });
+  $("eff-shell").addEventListener("click", function () {
+    send({ t: "effect", kind: "shell", i: num("eff-i"), key: ($("eff-key").value || "").trim() });
+  });
+  $("eff-special").addEventListener("click", function () {
+    send({ t: "effect", kind: "special" });
+  });
 
   Array.prototype.forEach.call(document.querySelectorAll("button[data-cmd]"), function (btn) {
     btn.addEventListener("click", function () {
       var kind = btn.getAttribute("data-cmd");
       // Destructive commands need a second click inside 3 s.  No dialog: it
       // steals focus and is not keyboard-consistent with the rest of the panel.
+      var label = btn.getAttribute("data-label") || btn.textContent;
+      btn.setAttribute("data-label", label);
       if (btn.getAttribute("data-danger") === "true" && btn.getAttribute("data-armed") !== "true") {
         btn.setAttribute("data-armed", "true");
         btn.textContent = "confirm " + kind;
         setTimeout(function () {
           btn.removeAttribute("data-armed");
-          btn.textContent = kind;
+          btn.textContent = label;
         }, 3000);
         return;
       }
       btn.removeAttribute("data-armed");
-      btn.textContent = kind;
-      (handlers[kind] || function () { cmd(kind, {}, kind); })();
-      if (kind === "ffa") { ffaLabel(state.ffa); }
+      btn.textContent = label;
+      if (kind === "pause" || kind === "resume") { send({ t: kind }); return; }
+      if (kind === "mode") { send({ t: "mode", value: $("mode-value").value }); return; }
+      if (kind === "takeover") { send({ t: "takeover", i: takeoverTank() }); return; }
+      if (kind === "release") { send({ t: "release" }); return; }
+      if (kind === "reset") { send({ t: "reset", scope: $("reset-scope").value }); return; }
+      if (kind === "ffa") { send({ t: "ffa" }); return; }
+      send({ t: kind });
     });
-  });
-
-  // ---- layout: one compact block, mirrors the state frame -------------------
-  function paintLayout() {
-    var l = state.layout;
-    var force = !!l.force;
-    var master = $("layout-force");
-    master.setAttribute("aria-pressed", force ? "true" : "false");
-    master.textContent = (force ? "● " : "○ ") + "show all panes";
-    var portrait = !!l.portrait;
-    var pg = $("layout-portrait");
-    pg.setAttribute("aria-pressed", portrait ? "true" : "false");
-    pg.textContent = (portrait ? "● " : "○ ") + "portrait game";
-    Array.prototype.forEach.call(
-      document.querySelectorAll("#layout-panes button[data-pane]"),
-      function (btn) {
-        var pane = btn.getAttribute("data-pane");
-        // While "show all panes" is on it is the truth: every pane shows, and a
-        // per-pane toggle would lie, so it stays disabled until the master is off.
-        var on = force || l.panes[pane] !== false;
-        btn.setAttribute("aria-pressed", on ? "true" : "false");
-        btn.disabled = force;
-        btn.textContent = (on ? "● " : "○ ") + pane;
-      }
-    );
-  }
-
-  function applyLayout(layout) {
-    if (!layout || typeof layout !== "object") { return; }
-    var panes = state.layout.panes;
-    if (layout.panes && typeof layout.panes === "object") { panes = layout.panes; }
-    state.layout = { force: !!layout.force, portrait: !!layout.portrait, panes: panes };
-    paintLayout();
-  }
-
-  $("layout-force").addEventListener("click", function () {
-    cmd("layout", { force: !state.layout.force }, "layout");
-  });
-  $("layout-portrait").addEventListener("click", function () {
-    cmd("layout", { portrait: !state.layout.portrait }, "layout portrait");
-  });
-  Array.prototype.forEach.call(
-    document.querySelectorAll("#layout-panes button[data-pane]"),
-    function (btn) {
-      btn.addEventListener("click", function () {
-        var pane = btn.getAttribute("data-pane");
-        var next = {};
-        next[pane] = state.layout.panes[pane] === false;
-        cmd("layout", { panes: next }, "layout " + pane);
-      });
-    }
-  );
-  paintLayout();
-
-  $("cr-set").addEventListener("click", function () {
-    cmd("credits", { user_id: text("user"), set: num("cr-amount") }, "credits set");
-  });
-  $("cr-add").addEventListener("click", function () {
-    cmd("credits", { user_id: text("user"), add: num("cr-amount") }, "credits add");
-  });
-
-  $("drive-aim").addEventListener("click", function () {
-    var args = tankArgs();
-    args.a = num("aim");
-    cmd("aim", args, "aim");
-  });
-  $("drive-fire").addEventListener("click", function () {
-    var args = tankArgs();
-    args.p = num("pow");
-    args.nonce = String(Date.now());
-    cmd("fire", args, "fire");
-  });
-
-  $("eff-heal").addEventListener("click", function () {
-    cmd("effect", { kind: "heal", i: num("eff-i"), amount: num("eff-amount") }, "heal");
-  });
-  $("eff-shell").addEventListener("click", function () {
-    cmd("effect", { kind: "shell", i: num("eff-i"), key: text("eff-key") }, "shell");
-  });
-  $("eff-special").addEventListener("click", function () {
-    cmd("effect", { kind: "special" }, "special");
-  });
-
-  $("inject-form").addEventListener("submit", function (ev) {
-    ev.preventDefault();
-    var line = text("inject-text");
-    if (!line) { return; }
-    cmd("inject", { text: line }, "inject");
   });
 
   $("gate-form").addEventListener("submit", function (ev) {
     ev.preventDefault();
-    token = $("token").value.trim();
-    if (!token) { return; }
-    if (!ws) { connect(); }
-    else { send({ t: "auth", token: token }); }
+    var typed = ($("token").value || "").trim();
+    if (!typed) { return; }
+    token = typed;               // never logged, never written back to the URL
+    $("token").value = "";
+    if (!ws) { connect(); } else { ws.send(JSON.stringify({ t: "auth", token: token })); }
   });
 
   $("disconnect").addEventListener("click", function () {
     token = "";
     if (ws) { ws.close(); }
-    $("gate").hidden = false;
   });
 
-  // Enter inside a pane acts on its first empty field's form; native forms above
-  // already cover inject and the gate.  Tab order follows the DOM, so every
-  // control is reachable without a mouse.
-  if (token) { connect(); }
-  else { $("gate").hidden = false; $("token").focus(); }
+  /* Bridge freshness only changes with time, so the pill gets its own tick. */
+  setInterval(function () {
+    var el = $("bridge");
+    if (!state.bridgeSeen) {
+      el.textContent = "bridge none";
+      el.setAttribute("data-ok", "false");
+      return;
+    }
+    if (bridgeLive()) {
+      el.textContent = "bridge live";
+      el.setAttribute("data-ok", "true");
+    } else {
+      el.textContent = "bridge silent";
+      el.setAttribute("data-ok", "false");
+    }
+  }, 700);
+
+  // Tab order follows the DOM, so every control is reached before the log.
+  syncEnabled();
+  $("gate").hidden = !!token;
+  connect();
 })();
 </script>
 </body>
