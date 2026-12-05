@@ -1,0 +1,424 @@
+{
+  "boxes": {
+    "game": [
+      14,
+      163,
+      634,
+      285
+    ],
+    "hud": [
+      14,
+      448,
+      634,
+      40
+    ],
+    "notice": [
+      14,
+      404,
+      634,
+      44
+    ],
+    "players": [
+      14,
+      488,
+      634,
+      224
+    ],
+    "rules": [
+      14,
+      712,
+      634,
+      44
+    ],
+    "shells": [
+      14,
+      448,
+      634,
+      264
+    ]
+  },
+  "canvas": [
+    720,
+    1280
+  ],
+  "clipped_text": {
+    "game": [],
+    "hud": [],
+    "notice": [],
+    "players": [],
+    "rules": [],
+    "shells": []
+  },
+  "composite": {
+    "pack_a": {
+      "bbox": [
+        39,
+        410,
+        628,
+        442
+      ],
+      "different": 12501,
+      "identical": 909099,
+      "max_delta": 1,
+      "over_1": 0,
+      "total": 921600
+    },
+    "pack_b": {
+      "bbox": [
+        39,
+        410,
+        628,
+        442
+      ],
+      "different": 12501,
+      "identical": 909099,
+      "max_delta": 1,
+      "over_1": 0,
+      "total": 921600
+    }
+  },
+  "frame_a_sha256": "17c40989a4b81fa4",
+  "frame_b_sha256": "47040d536dd7f534",
+  "metrics": {
+    "game": {
+      "body": {
+        "sh": 324,
+        "sw": 677
+      },
+      "canvas": {
+        "h": 324,
+        "w": 720
+      },
+      "frames": [],
+      "on": false,
+      "pane": {
+        "h": 324,
+        "w": 720,
+        "x": -43,
+        "y": 0
+      },
+      "vh": 285,
+      "vw": 634
+    },
+    "hud": {
+      "body": {
+        "sh": 40,
+        "sw": 634
+      },
+      "canvas": null,
+      "frames": [],
+      "on": true,
+      "pane": {
+        "h": 40,
+        "w": 634,
+        "x": 0,
+        "y": 0
+      },
+      "vh": 40,
+      "vw": 634
+    },
+    "notice": {
+      "body": {
+        "sh": 44,
+        "sw": 634
+      },
+      "canvas": null,
+      "frames": [],
+      "on": true,
+      "pane": {
+        "h": 44,
+        "w": 634,
+        "x": 0,
+        "y": 0
+      },
+      "vh": 44,
+      "vw": 634
+    },
+    "players": {
+      "body": {
+        "sh": 224,
+        "sw": 634
+      },
+      "canvas": null,
+      "frames": [],
+      "on": true,
+      "pane": {
+        "h": 224,
+        "w": 634,
+        "x": 0,
+        "y": 0
+      },
+      "vh": 224,
+      "vw": 634
+    },
+    "rules": {
+      "body": {
+        "sh": 44,
+        "sw": 634
+      },
+      "canvas": null,
+      "frames": [],
+      "on": true,
+      "pane": {
+        "h": 44,
+        "w": 634,
+        "x": 0,
+        "y": 0
+      },
+      "vh": 44,
+      "vw": 634
+    },
+    "shells": {
+      "body": {
+        "sh": 264,
+        "sw": 634
+      },
+      "canvas": null,
+      "frames": [],
+      "on": false,
+      "pane": {
+        "h": 264,
+        "w": 634,
+        "x": 0,
+        "y": 0
+      },
+      "vh": 264,
+      "vw": 634
+    }
+  },
+  "overflow": {
+    "game": [
+      {
+        "cls": "",
+        "r": {
+          "h": 324,
+          "w": 720,
+          "x": -43,
+          "y": 0
+        },
+        "tag": "canvas"
+      }
+    ],
+    "hud": [],
+    "notice": [
+      {
+        "cls": "",
+        "r": {
+          "h": 32,
+          "w": 724.72,
+          "x": 25.47,
+          "y": 5.52
+        },
+        "tag": "b"
+      }
+    ],
+    "players": [],
+    "rules": [],
+    "shells": []
+  },
+  "painted": {
+    "game": {
+      "bbox": [
+        0,
+        0,
+        634,
+        285
+      ],
+      "bbox32": [
+        0,
+        0,
+        634,
+        285
+      ],
+      "edges": {
+        "bottom": 634,
+        "left": 285,
+        "right": 285,
+        "top": 634
+      },
+      "edges32": {
+        "bottom": 634,
+        "left": 285,
+        "right": 285,
+        "top": 634
+      },
+      "empty": 180690,
+      "empty_ink": 0,
+      "ink": 180690,
+      "ink32": 180690,
+      "painted": 180690
+    },
+    "hud": {
+      "bbox": [
+        1,
+        0,
+        631,
+        40
+      ],
+      "bbox32": [
+        11,
+        2,
+        622,
+        40
+      ],
+      "edges": {
+        "bottom": 618,
+        "left": 0,
+        "right": 0,
+        "top": 133
+      },
+      "edges32": {
+        "bottom": 610,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "empty": 0,
+      "empty_ink": 0,
+      "ink": 8774,
+      "ink32": 10149,
+      "painted": 18486
+    },
+    "notice": {
+      "bbox": [
+        12,
+        6,
+        614,
+        38
+      ],
+      "bbox32": [
+        12,
+        9,
+        605,
+        38
+      ],
+      "edges": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "edges32": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "empty": 0,
+      "empty_ink": 0,
+      "ink": 8793,
+      "ink32": 10252,
+      "painted": 18537
+    },
+    "players": {
+      "bbox": [
+        3,
+        0,
+        633,
+        221
+      ],
+      "bbox32": [
+        12,
+        3,
+        623,
+        212
+      ],
+      "edges": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 519
+      },
+      "edges32": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "empty": 0,
+      "empty_ink": 0,
+      "ink": 24908,
+      "ink32": 29068,
+      "painted": 54530
+    },
+    "rules": {
+      "bbox": [
+        1,
+        0,
+        622,
+        39
+      ],
+      "bbox32": [
+        11,
+        4,
+        622,
+        39
+      ],
+      "edges": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 27
+      },
+      "edges32": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "empty": 0,
+      "empty_ink": 0,
+      "ink": 4796,
+      "ink32": 5470,
+      "painted": 11184
+    },
+    "shells": {
+      "bbox": null,
+      "bbox32": null,
+      "edges": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "edges32": {
+        "bottom": 0,
+        "left": 0,
+        "right": 0,
+        "top": 0
+      },
+      "empty": 0,
+      "empty_ink": 0,
+      "ink": 0,
+      "ink32": 0,
+      "painted": 0
+    }
+  },
+  "pane_css_band": {
+    "bottom": 756,
+    "chat_ceiling_row": 755,
+    "height": 593,
+    "slack": 0,
+    "stack": 593,
+    "top": 163
+  },
+  "phase": "AIMING",
+  "shells": {
+    "closed": 0,
+    "open": 101004
+  },
+  "with_picker_open": {
+    "hud": {
+      "empty": 0,
+      "painted": 0
+    },
+    "players": {
+      "empty": 0,
+      "painted": 0
+    },
+    "rules": {
+      "empty": 0,
+      "painted": 0
+    }
+  }
+}

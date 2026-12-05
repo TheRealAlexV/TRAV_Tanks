@@ -130,6 +130,73 @@ and a small `m21_shot_state.json`; the images are gitignored and recreated on
 each run. The test never touches port 8090, the live bridge or the production
 ledger: it starts its own game, its own bridge process and a temp database.
 
+## Layout proof
+
+The vertical canvas is six OBS browser sources, so "the layout is right" is a
+claim about six pages at six exact box sizes. `tests/layout_proof/proof.py`
+measures it: it boots the real `Server` on a throwaway port, seats a roster by
+pushing one overlay frame over the real bridge socket, then captures every page
+in headless Chrome at its exact box size with a transparent background, reduced
+motion and a pinned clock, and counts pixels.
+
+| pane | box | painted (alpha > 0) | visible ink (alpha >= 32) | empty state | visible ink bbox |
+|---|---|---|---|---|---|
+| game | 634x285 @14,163 | 180,690 | 180,690 | 180,690 painted, **0 ink** | full box |
+| notice | 634x44 @14,404 | 18,537 | 10,252 | **0** | (12,9)-(605,38) |
+| hud | 634x40 @14,448 | 18,486 | 10,149 | **0** | (11,2)-(622,40) |
+| players | 634x224 @14,488 | 54,530 | 29,068 | **0** | (12,3)-(623,212) |
+| shells, closed | 634x264 @14,448 | **0** | 0 | **0** | none |
+| shells, open | 634x264 @14,448 | 101,004 | 47,055 | **0** | (12,7)-(623,261) |
+| rules | 634x44 @14,712 | 11,184 | 5,470 | **0** | (11,4)-(622,39) |
+
+The game's page paints an opaque black bed, so every pixel is painted and the
+"empty" column there is the bed, not ink: with no frames it paints 180,690 px
+and 0 px of ink. Every pane that can be empty (no frame, no content, picker
+closed) paints exactly nothing.
+
+Composite check: the six captures pasted at their canvas coordinates against a
+single 720x1280 page with the same six sources as iframes at those same
+coordinates. Both the live pack and the picker pack: **909,099 of 921,600
+pixels bit-identical, 12,501 differ by 1/255, 0 differ by more than 1/255**
+(the 12,501 are alpha rounding where the notice line's antialiased glyph edges
+sit over the field; all inside the notice box).
+
+The band is 163..756 = 593 px and the stack is 285 + 40 + 224 + 44 = 593, so
+the vertical slack is **0 px**, not 15: the rules pane's 2 px dwell rule is the
+last thing above the chat ceiling.
+
+![the stack as streamed](docs/artifacts/layout-composite-filled.png)
+![the picker open](docs/artifacts/layout-composite-picker.png)
+
+`layout-boxes.png` draws the six boxes and each one's painted count;
+
+```sh
+timeout 300 python3 tests/layout_proof/proof.py < /dev/null   # needs chrome + node + Pillow
+```
+
+writes `docs/artifacts/layout-{composite,composite-filled,composite-picker,boxes}.png`
+and `layout-proof.json` (every number above, plus the DOM metrics per box), and
+exits non-zero if any pane that should be empty paints a pixel, if any live
+pane paints nothing, or if the composite differs by more than 1/255.
+
+Known gaps this measured, each with the amount:
+
+- **The field is cropped, not scaled.** `#panel` is a fixed 720 px wide, so in a
+  634x285 source the 720x324 canvas sits at x=-43: 43 px are cut on each side
+  and 39 px at the bottom (86 x 39 px, 12% of the field, outside the box). Put
+  the source at 720x324 and let the scene scale it to 634x285, or render the
+  portrait field 634 wide.
+- **The notice line has no overflow policy.** At 27 px it holds 593 px of ink
+  for a 609 px content box, about 43 characters; a 53-character gift notice is
+  cut mid-message at x=605 with no ellipsis. Cap the bridge's notice text at
+  ~43 characters, or ellipsize it.
+- **The hud is tight at the field seam.** Its 40 px figures start at y=2 of a
+  40 px box (the pane's own comment budgets 8 px above them), so the first line
+  almost touches the field. Move the line down 5-6 px.
+- **The rules line drops out while a picker is open** (0 px over 712..756),
+  although `shells.html` says the rules line keeps running under the picker.
+  Keep the guard or the sentence, not both.
+
 ## Deployment
 
 `deploy/README.md` is the runbook. Two systemd units on the CT:
