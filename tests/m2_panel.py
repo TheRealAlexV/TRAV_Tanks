@@ -48,6 +48,10 @@ PLAN_STATE_KEYS = {
     # Portrait panes: the map in play and the active turn's loaded shell. Both
     # come from the live battle, never from a banner string.
     "map", "selected_shell",
+    # Added with the control page: the live aim/power of the tank whose turn it is
+    # (omitted between rounds, like wind) and the three server-owned operator
+    # settings the frame documents in protocol.py.
+    "aim", "power", "bots_on", "bot_cfg", "match_cfg",
 }
 PLAN_TANK_KEYS = {"index", "team", "hp", "max_hp", "alive", "ammo", "charge"}
 
@@ -314,7 +318,11 @@ def main() -> int:
         # static assets by hand and /renderer.js was left out, so the browser got
         # nginx's blanket 404 while the game server was serving the file fine.
         nginx = NGINX_CONF.read_text()
+        # An nginx location matches the URI path, never its query string, and a
+        # reference may carry one (the /m/shells.html?demo=1 preview). A bare
+        # path is routed by an exact ``location =`` or by a prefix ``location /x/``.
         proxied = set(re.findall(r"location\s*=\s*(/\S+)\s*\{", nginx))
+        proxied_prefix = set(re.findall(r"location\s+(/\S+/)\s*\{", nginx))
         assets: dict[str, set[str]] = {}
         for page in PAGES:
             status, _headers, body = http_get(port, page)
@@ -329,7 +337,9 @@ def main() -> int:
             if asset.endswith(".js"):
                 assert "javascript" in headers.get("content-type", ""), (
                     f"{asset} served as {headers.get('content-type')!r}, not JavaScript")
-            assert asset in proxied, (
+            path = asset.split("?", 1)[0]
+            routed = path in proxied or any(path.startswith(p) for p in proxied_prefix)
+            assert routed, (
                 f"{asset} is served by the game but missing from {NGINX_CONF.name}; "
                 f"nginx would 404 it on the live site")
         print(f"ok 6: {len(assets)} assets referenced by {len(PAGES)} pages all 200 "

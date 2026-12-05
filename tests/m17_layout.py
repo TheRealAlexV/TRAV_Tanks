@@ -100,7 +100,7 @@ def main() -> int:
     state = server.state_payload()
     check("a fresh state frame carries layout", "layout" in state, repr(state.keys()))
     check("layout defaults all panes on",
-          state["layout"] == {"force": False, "portrait": False,
+          state["layout"] == {"force": False, "portrait": False, "demo": False,
                               "panes": {p: True for p in PANES}},
           repr(state.get("layout")))
 
@@ -122,6 +122,7 @@ def main() -> int:
           and replies[0].get("cmd") == "layout", repr(replies))
     check("the reply echoes the resulting layout",
           replies[0].get("layout") == {"force": False, "portrait": False,
+                                       "demo": False,
                                        "panes": {"hud": False, "players": True,
                                                  "notice": True, "shells": True,
                                                  "rules": True}},
