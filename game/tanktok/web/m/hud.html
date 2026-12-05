@@ -7,15 +7,22 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* HUD — one line: round, score, whose turn, wind, clock. 634 x 40 at (14, 519),
- * directly under the 634 x 356 field.
+/* HUD — one line: round, score, whose turn, wind, clock. 634 x 40 at (14, 448),
+ * directly under the 634 x 285 field.
  *
  * Forty pixels is one line of 40px figures and nothing else: the 2px rule is
  * the line's underline and the pane's bottom edge, so there is no padding
- * under it to give away. Ink budget: 30px cap (the tallest glyph at 40px),
- * 2px rule, 8px of air above = 40. Everything on the line shares one baseline,
- * so the small labels sit on the digits' feet instead of dragging the line box
- * taller than the box.
+ * under it to give away. Ink budget, measured: 33px ink (the tallest glyph at
+ * 40px), 2px rule, 5px of air above = 40. Everything on the line shares one
+ * baseline, so the small labels sit on the digits' feet instead of dragging the
+ * line box taller than the box.
+ *
+ * The line used to sit 3px high: 2px of air above the figures and 3 between
+ * their feet and the rule, so the underline floated. It now stands on the rule
+ * and all the spare room is above it. Eight px of air does not fit: the ink is
+ * 33, so 8 + 33 + 2 = 43 with nothing left over, and shifting 8 would put the
+ * bottom two rows of every figure under the rule. Five is the largest air the
+ * line can have and still take the rule as its underline.
  *
  * Wind rides here because the field draws no text any more and wind is the one
  * number that changes every shot for everyone: WIND >>2 at 27 bold, read left
@@ -26,7 +33,7 @@
  * announcement are the notice line's business: one owner, one queue, and this
  * line keeps saying who is up and how long they have.
  *
- * 720 sizes: round, score and clock 40 (1.48em, cap 30); the turn name, the
+ * 720 sizes: round, score and clock 40 (1.48em, 33px ink); the turn name, the
  * wind value and a banner 27 (1em); the phase, the WIND label and the team
  * letters 20 (.74em). The score sits left of the turn, so a long name eats the
  * air before it eats a figure. */
@@ -47,6 +54,12 @@
   gap: .4em;
   white-space: nowrap;
   line-height: .9;
+  /* The figures' line box is 1.48em x .85 = 1.258em. Fixed, with 2px of air
+     taken off its own bottom rather than added to it: the row is bottom-anchored
+     (align-content:end), so a taller box grows upward and leaves the ink where
+     it was. At this height the glyphs' feet end on the row above the rule. */
+  height: 1.258em;
+  padding-top: .0741em;
   animation: rise .5s cubic-bezier(.2, .85, .2, 1) both;
 }
 
@@ -67,7 +80,7 @@
 
 .sc { display: inline-flex; align-items: baseline; gap: .16em; }
 .sc b { font-size: .74em; font-weight: 700; letter-spacing: .02em; }
-.sc em { font-size: 1.48em; font-weight: 700; font-style: normal; line-height: .9; }
+.sc em { font-size: 1.48em; font-weight: 700; font-style: normal; line-height: .85; }
 .sc i {
   /* a hairline between the two scores, on the middle of the digits */
   position: relative;
@@ -112,7 +125,7 @@
 }
 
 .clk { display: inline-flex; align-items: baseline; color: var(--gold); }
-.clk .v { font-size: 1.48em; font-weight: 700; line-height: .9; }
+.clk .v { font-size: 1.48em; font-weight: 700; line-height: .85; }
 
 /* The 2px rule is the last row of the pane, so it doubles as the seam with the
    roster below it. It drains left to right: the ink ends under the clock. */

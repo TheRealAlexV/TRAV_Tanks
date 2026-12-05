@@ -44,7 +44,16 @@
   "clipped_text": {
     "game": [],
     "hud": [],
-    "notice": [],
+    "notice": [
+      {
+        "cls": "txt",
+        "cw": 596,
+        "sw": 725,
+        "tag": "span",
+        "text": "@JUNO gifts 50 \u00b7 Future Encounter queued",
+        "to": "ellipsis"
+      }
+    ],
     "players": [],
     "rules": [],
     "shells": []
@@ -57,8 +66,8 @@
         628,
         442
       ],
-      "different": 12501,
-      "identical": 909099,
+      "different": 12905,
+      "identical": 908695,
       "max_delta": 1,
       "over_1": 0,
       "total": 921600
@@ -70,8 +79,8 @@
         628,
         442
       ],
-      "different": 12501,
-      "identical": 909099,
+      "different": 12905,
+      "identical": 908695,
       "max_delta": 1,
       "over_1": 0,
       "total": 921600
@@ -79,11 +88,32 @@
   },
   "frame_a_sha256": "17c40989a4b81fa4",
   "frame_b_sha256": "47040d536dd7f534",
+  "game_native": {
+    "bbox": [
+      0,
+      0,
+      720,
+      324
+    ],
+    "canvas": {
+      "h": 324,
+      "w": 720
+    },
+    "painted": 233280,
+    "scale": [
+      0.88056,
+      0.87963
+    ],
+    "src": [
+      720,
+      324
+    ]
+  },
   "metrics": {
     "game": {
       "body": {
         "sh": 324,
-        "sw": 677
+        "sw": 720
       },
       "canvas": {
         "h": 324,
@@ -94,11 +124,11 @@
       "pane": {
         "h": 324,
         "w": 720,
-        "x": -43,
+        "x": 0,
         "y": 0
       },
-      "vh": 285,
-      "vw": 634
+      "vh": 324,
+      "vw": 720
     },
     "hud": {
       "body": {
@@ -187,31 +217,9 @@
     }
   },
   "overflow": {
-    "game": [
-      {
-        "cls": "",
-        "r": {
-          "h": 324,
-          "w": 720,
-          "x": -43,
-          "y": 0
-        },
-        "tag": "canvas"
-      }
-    ],
+    "game": [],
     "hud": [],
-    "notice": [
-      {
-        "cls": "",
-        "r": {
-          "h": 32,
-          "w": 724.72,
-          "x": 25.47,
-          "y": 5.52
-        },
-        "tag": "b"
-      }
-    ],
+    "notice": [],
     "players": [],
     "rules": [],
     "shells": []
@@ -242,7 +250,7 @@
         "right": 285,
         "top": 634
       },
-      "empty": 180690,
+      "empty": 233280,
       "empty_ink": 0,
       "ink": 180690,
       "ink32": 180690,
@@ -257,15 +265,15 @@
       ],
       "bbox32": [
         11,
-        2,
+        5,
         622,
         40
       ],
       "edges": {
-        "bottom": 618,
+        "bottom": 620,
         "left": 0,
         "right": 0,
-        "top": 133
+        "top": 121
       },
       "edges32": {
         "bottom": 610,
@@ -275,9 +283,9 @@
       },
       "empty": 0,
       "empty_ink": 0,
-      "ink": 8774,
-      "ink32": 10149,
-      "painted": 18486
+      "ink": 8440,
+      "ink32": 9685,
+      "painted": 17421
     },
     "notice": {
       "bbox": [
@@ -405,7 +413,9 @@
   "phase": "AIMING",
   "shells": {
     "closed": 0,
-    "open": 101004
+    "ink_bottom": 264,
+    "open": 100953,
+    "seam": 264
   },
   "with_picker_open": {
     "hud": {
@@ -418,7 +428,7 @@
     },
     "rules": {
       "empty": 0,
-      "painted": 0
+      "painted": 11184
     }
   }
 }

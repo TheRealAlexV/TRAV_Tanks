@@ -71,18 +71,37 @@ const METRICS = `(() => {
     return { x: +r.x.toFixed(2), y: +r.y.toFixed(2), w: +r.width.toFixed(2), h: +r.height.toFixed(2) }; };
   const pane = document.querySelector('.pane') || document.getElementById('panel');
   const over = [], cut = [];
+  /* Whether an ancestor clips this box. Body/html are skipped: every pane sets
+     overflow:hidden there, and that is the page, not a truncating line. */
+  const clippedBy = (el) => {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (getComputedStyle(p).overflow !== 'visible') return true;
+    }
+    return false;
+  };
   for (const el of document.querySelectorAll('body *')) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
     if (el.tagName === 'IFRAME') continue;
-    if (r.left < -0.5 || r.top < -0.5 || r.right > vw + 0.5 || r.bottom > vh + 0.5) {
-      over.push({ tag: el.tagName.toLowerCase(), cls: String(el.className || '').slice(0, 40), r: r2(el) });
-    }
     const st = getComputedStyle(el);
-    if (el.children.length === 0 && st.overflow !== 'visible'
-        && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+    /* An inline box's rect is the union of its line boxes, never its painted
+       extent: inside a truncating parent it still reports the whole unclipped
+       run (the notice's <b> is 724px in a 610px box). Listing that as "outside
+       the box" reads as a crop that is not there, so an inline box a clipping
+       ancestor already cuts is reported by cut instead. */
+    if (r.left < -0.5 || r.top < -0.5 || r.right > vw + 0.5 || r.bottom > vh + 0.5) {
+      if (!(st.display === 'inline' && clippedBy(el))) {
+        over.push({ tag: el.tagName.toLowerCase(), cls: String(el.className || '').slice(0, 40), r: r2(el) });
+      }
+    }
+    /* Any box that hides its overflow and is wider inside than out is showing
+       an ellipsis (or a hard cut): say which, so a cut sentence is a stated
+       policy rather than an unexplained number in the report. */
+    if (st.overflow !== 'visible' && el.clientWidth > 0
+        && el.scrollWidth > el.clientWidth + 1) {
       cut.push({ tag: el.tagName.toLowerCase(), cls: String(el.className || '').slice(0, 40),
-                 text: (el.textContent || '').slice(0, 40), sw: el.scrollWidth, cw: el.clientWidth });
+                 text: (el.textContent || '').slice(0, 40), sw: el.scrollWidth, cw: el.clientWidth,
+                 to: st.textOverflow });
     }
   }
   const frames = [...document.querySelectorAll('iframe')].map((f) => ({ src: f.getAttribute('src'), r: r2(f) }));

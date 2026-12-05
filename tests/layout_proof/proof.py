@@ -4,21 +4,24 @@
 Run: python3 tests/layout_proof/proof.py
 
 Every pane is a separate OBS browser source, so "the layout is right" is a
-claim about six independent pages at six exact box sizes. This proves it with
+claim about six independent pages at their exact sizes. This proves it with
 pixels, not eyeballs:
 
   1. boot a real Server + Arena, seat a real roster through the bridge's own
      overlay command (the wire, not a shortcut), and push one frozen state;
-  2. capture each page in headless Chrome at its exact box size, transparent,
-     with prefers-reduced-motion (so a still is reproducible) and a frozen
-     performance.now (so the shell picker's countdown does not move between
-     shots);
+  2. capture each page in headless Chrome at its exact size: the panes at their
+     box, the game at its 720x324 source, which is what OBS is handed before the
+     scene item scales it to 634x285. Transparent, prefers-reduced-motion (so a
+     still is reproducible) and a frozen performance.now (so the shell picker's
+     countdown does not move between shots);
   3. count painted pixels (alpha > 0), the ink bbox, edge ink, elements that
      leave their box and text clipped by its own element;
   4. capture the empty state (`?empty=1`, the panes' own zero-pixel path);
-  5. paste all six captures at their canvas coordinates and compare, pixel for
-     pixel, against one 720x1280 page with the same six sources as iframes at
-     those same coordinates. Any mismatch is a compositing/positioning error;
+  5. scale the game page the way the scene item does and paste all six layers
+     at their canvas coordinates, then compare, pixel for pixel, against one
+     720x1280 page with the same six sources as iframes (the game one at
+     720x324 under the same CSS scale). Any mismatch is a compositing or
+     scaling error;
   6. write docs/artifacts/layout-*.png and layout-proof.json.
 
 Numbers depend on this machine's fonts and Chrome; the method does not.
@@ -71,6 +74,17 @@ PANE_URL = {
     "hud": "/m/hud.html", "players": "/m/players.html", "notice": "/m/notice.html",
     "shells": "/m/shells.html", "rules": "/m/rules.html",
 }
+
+# The game is the one source that is not captured at its box size. OBS holds the
+# browser source at its own 720x324 portrait field and the scene item scales it
+# onto the canvas (scaleX 0.88056, scaleY 0.87963 -> 634x285), so the page is
+# measured at 720x324 and the composite takes it through that scale. Measuring
+# the page in a 634x285 window instead would report the *window* cropping the
+# page, which is not what OBS shows.
+GAME_SRC = (720, 324)
+GAME_SCALE = (round(BOXES["game"][2] / GAME_SRC[0], 5),
+              round(BOXES["game"][3] / GAME_SRC[1], 5))
+assert GAME_SCALE == (0.88056, 0.87963), GAME_SCALE
 
 ROSTER = [
     {"name": "@MARCUS", "team": 0, "credits": 120, "seat": 0},
@@ -389,8 +403,12 @@ def main() -> int:
     dead = f"http://127.0.0.1:{static_port}"
 
     frames = "".join(
-        f'<iframe src="{PANE_URL.get(n, "/game?portrait=1")}" '
-        f'style="left:{x}px;top:{y}px;width:{w}px;height:{h}px"></iframe>'
+        (f'<iframe src="{PANE_URL.get(n, "/game?portrait=1")}" '
+         f'style="left:{x}px;top:{y}px;width:{GAME_SRC[0]}px;height:{GAME_SRC[1]}px;'
+         f'transform:scale({GAME_SCALE[0]},{GAME_SCALE[1]});transform-origin:0 0"></iframe>'
+         if n == "game" else
+         f'<iframe src="{PANE_URL.get(n, "/game?portrait=1")}" '
+         f'style="left:{x}px;top:{y}px;width:{w}px;height:{h}px"></iframe>')
         for n in ("game", "notice", "hud", "players", "shells", "rules")
         for x, y, w, h in (BOXES[n],))
     harness = ("<!doctype html><meta charset=utf-8><style>"
@@ -401,8 +419,12 @@ def main() -> int:
 
     def jobs(tag: str) -> list[dict]:
         sfx = "" if tag == "a" else "-b"
-        out = [{"name": "game" + sfx, "url": base + "/game?portrait=1",
-                "w": BOXES["game"][2], "h": BOXES["game"][3], "settle": 3000}]
+        out = []
+        if tag == "a":
+            # 720x324 is the source's own size; one measure of it serves both
+            # frames, since a picker does not change the field.
+            out.append({"name": "game-native", "url": base + "/game?portrait=1",
+                        "w": GAME_SRC[0], "h": GAME_SRC[1], "settle": 3000})
         for pane in ("hud", "players", "notice", "rules", "shells"):
             x, y, w, h = BOXES[pane]
             origin = f"http://127.0.0.1:{proxy_port}" if pane == "shells" else base
@@ -425,13 +447,23 @@ def main() -> int:
 
     shots = run(jobs("a"))
 
+    # The game's layer on the canvas. OBS is handed the 720x324 page and the
+    # scene item scales it, and the browser's scale of that page is a
+    # nearest-neighbour sample of its 720x324 render (measured: 0 px differ, no
+    # matter the offset), so the layer is that sample and the composite checks
+    # the scale itself rather than agreeing with a copy of its own output.
+    layer = Image.open(shots_dir / "game-native.png").convert("RGBA").resize(
+        (BOXES["game"][2], BOXES["game"][3]), Image.NEAREST)
+    for f in ("game.png", "game-b.png"):
+        layer.save(shots_dir / f)
+
     # Empty state, from the panes' own zero-pixel path (`?empty=1`, no socket),
     # and the game page with no frames at all (served, never fed).
     empty_shots = [{"name": "empty-" + p, "url": dead + PANE_URL[p] + "?empty=1",
                     "w": BOXES[p][2], "h": BOXES[p][3], "settle": 900}
                    for p in ("hud", "players", "notice", "shells", "rules")]
     empty_shots.append({"name": "empty-game", "url": dead + "/index.html",
-                        "w": BOXES["game"][2], "h": BOXES["game"][3], "settle": 1200})
+                        "w": GAME_SRC[0], "h": GAME_SRC[1], "settle": 1200})
     shots.update(run(empty_shots))
 
     # A picker open: the same live arena, a second bridge frame.
@@ -452,16 +484,20 @@ def main() -> int:
         e = stats(shots_dir / f"empty-{name}.png")
         s["empty"] = e["painted"]
         s["empty_ink"] = e["ink"]
-        s["m"] = shots[name]["metrics"]
+        s["m"] = shots["game-native" if name == "game" else name]["metrics"]
         rows[name] = s
     closed = {"painted": stats(shots_dir / "shells.png")["painted"]}
     rows["shells"]["closed"] = closed["painted"]        # shells.png, state A
     open_px = stats(shots_dir / "shells-b.png")["painted"]
+    # The game's own numbers come from its 720x324 page, not from the 634x285
+    # layer that goes onto the canvas.
+    rows["game"]["native"] = stats(shots_dir / "game-native.png")
+    rows["game"]["m"] = shots["game-native"]["metrics"]
 
     # The two states of hud/players/rules while the picker is up.
-    menu_hidden = {p: {"painted": stats(shots_dir / f"{p}-b.png")["painted"],
-                       "empty": stats(shots_dir / f"empty-{p}.png")["painted"]}
-                   for p in ("hud", "players", "rules")}
+    menu_state = {p: {"painted": stats(shots_dir / f"{p}-b.png")["painted"],
+                      "empty": stats(shots_dir / f"empty-{p}.png")["painted"]}
+                  for p in ("hud", "players", "rules")}
 
     # ----------------------------------------------------------- composite --
     order = ("game", "notice", "hud", "players", "shells", "rules")
@@ -492,7 +528,17 @@ def main() -> int:
 
     def cut_list(m) -> str:
         els = (m or {}).get("cut", [])
-        return "; ".join(f"{c['cls']}: {c['sw']}>{c['cw']}" for c in els[:3]) or "none"
+        return "; ".join(f"{c['cls']}: {c['sw']}>{c['cw']} ({c.get('to')})"
+                         for c in els[:3]) or "none"
+
+    def truncation(name) -> str:
+        els = [c for c in (rows[name]["m"] or {}).get("cut", [])
+               if c.get("to") == "ellipsis"]
+        if not els:
+            return "none"
+        c = els[0]
+        return (f"{c['sw']}px of text in a {c['cw']}px box, ellipsis at the content edge; "
+                f"ink ends at x={rows[name]['bbox32'][2]}, box edge {BOXES[name][2]}")
 
     print(f"server {server_port}  phase {live_phase}  fonts "
           f"{shots['hud']['metrics']['fonts']}  dpr {shots['hud']['metrics']['dpr']}")
@@ -506,10 +552,26 @@ def main() -> int:
               f"{r['empty']:>6} {(str(r['closed']) if name == 'shells' else '-'):>7} "
               f"{str(r['bbox32']):>22} {fmt_edge(r):>26}")
     print()
+    g = rows["game"]["native"]
+    print(f"game     OBS source {GAME_SRC[0]}x{GAME_SRC[1]}, scene item scaled "
+          f"x{GAME_SCALE[0]:.5f} y{GAME_SCALE[1]:.5f} -> "
+          f"{BOXES['game'][2]}x{BOXES['game'][3]} on the canvas")
+    print(f"         at its own size: paint {g['painted']}/{g['w'] * g['h']}, "
+          f"visible bbox {g['bbox']}, canvas {rows['game']['m']['canvas']}, "
+          f"over {over_list(rows['game']['m'])}")
+    print(f"notice   {truncation('notice')}")
+    print(f"hud      ink starts at y={rows['hud']['bbox32'][1]} of {BOXES['hud'][3]}, "
+          f"bottom row {rows['hud']['edges32']['bottom']} px is the 2px rule")
+    sh = stats(shots_dir / "shells-b.png")["bbox32"]
+    print(f"picker   ink ends at row {sh[3]} of {BOXES['shells'][3]} "
+          f"({BOXES['shells'][3] - sh[3]} px above the rules seam at 712)")
+    print()
     print(f"shells open  {open_px}   closed {closed['painted']}   "
           f"(the picker's two states)")
-    for p, v in menu_hidden.items():
-        print(f"  {p:8} with picker open: {v['painted']} px (empty state {v['empty']})")
+    for p, v in menu_state.items():
+        where = "rules line, under the picker: keeps running" if p == "rules" \
+            else "covered by the picker"
+        print(f"  {p:8} with picker open: {v['painted']} px (empty state {v['empty']}) - {where}")
     print()
     print("composite vs single-page render, 720x1280:")
     for label, d in (("pack A (live)", dA), ("pack B (picker)", dB)):
@@ -539,8 +601,12 @@ def main() -> int:
         "painted": {n: {k: rows[n][k] for k in
                         ("painted", "ink", "ink32", "empty", "empty_ink", "bbox", "bbox32",
                          "edges", "edges32")} for n in rows},
-        "shells": {"open": open_px, "closed": closed["painted"]},
-        "with_picker_open": menu_hidden,
+        "shells": {"open": open_px, "closed": closed["painted"],
+                   "ink_bottom": sh[3], "seam": BOXES["shells"][3]},
+        "game_native": {"src": list(GAME_SRC), "scale": list(GAME_SCALE),
+                        "painted": g["painted"], "bbox": g["bbox"],
+                        "canvas": rows["game"]["m"]["canvas"]},
+        "with_picker_open": menu_state,
         "overflow": {n: rows[n]["m"].get("over") for n in rows},
         "clipped_text": {n: rows[n]["m"].get("cut") for n in rows},
         "composite": {"pack_a": dA, "pack_b": dB},
@@ -549,7 +615,24 @@ def main() -> int:
     }
     (ART / "layout-proof.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
+    # The game's page at its own 720x324: nothing leaves it, so the OBS scene
+    # item scaling it is the whole story and a 634x285 window was the artifact.
+    game_fits = (g["painted"] == g["w"] * g["h"]
+                 and g["bbox"] == (0, 0, GAME_SRC[0], GAME_SRC[1])
+                 and not [o for o in rows["game"]["m"]["over"]
+                          if o["tag"] not in ("html", "body")])
+    # The notice line ends in an ellipsis, not a cut: its text needs more width
+    # than the box has, and the box says so.
+    notice_ellipsis = any(c.get("to") == "ellipsis" for c in rows["notice"]["m"]["cut"])
+    # The rules line keeps running under the picker; 0 px was the bug.
+    rules_runs = menu_state["rules"]["painted"] > 0
+    # The hud's air is above the figures, and the 2px rule is still its last row.
+    hud_air = rows["hud"]["bbox32"][1] >= 4 and rows["hud"]["edges32"]["bottom"] > 0
+    # The picker's lattice reaches the rules seam at 712.
+    shells_seam = sh[3] >= BOXES["shells"][3] - 1
+
     ok = (rows["game"]["painted"] > 0 and rows["game"]["empty_ink"] == 0
+          and game_fits and notice_ellipsis and rules_runs and hud_air and shells_seam
           and rows["notice"]["painted"] > 0 and rows["hud"]["painted"] > 0
           and rows["players"]["painted"] > 0 and rows["rules"]["painted"] > 0
           and open_px > 0

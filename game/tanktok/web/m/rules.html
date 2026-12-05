@@ -19,7 +19,8 @@
  * same text means two places to drift. One line, ten rules, seven seconds
  * each: the whole set cycles in 70 seconds.
  *
- * 720 box: 634 x 44 at (14, 667), between the roster and the notice. --u is
+ * 720 box: 634 x 44 at (14, 712), the last line of the band, with the notice
+ * over the field above it. --u is
  * 27, the fact is 27 regular (body copy, not a headline), the kicker is 20
  * bold and the rule number 20. Line 27 + padding 8 + the 2px dwell rule = 37
  * of the 44; the remaining 7 is air, so a regular-weight sentence never looks
@@ -127,9 +128,13 @@
        unless something says otherwise: the operator adds the source when they
        want rules on screen, and a source that painted nothing until the bridge
        sent a flag would be dead air. rules_ticker:false / rules.ticker:false
-       mutes it; layout.panes switches the whole pane off. */
+       mutes it; layout.panes switches the whole pane off.
+
+       A picker does not mute it. The picker is the hud+players block
+       (448..712) and this line starts at 712, so nothing covers it: hiding it
+       here blanked a line that is still on air, which is what shells.html says
+       the picker does not do. */
     has: (m) => {
-      if (m && m.shellMenu) return false;
       const r = (m && m.rules) || {};
       if (m && (m.rulesTicker === false || r.ticker === false)) return false;
       return items.length > 0;

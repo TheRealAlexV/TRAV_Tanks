@@ -29,7 +29,9 @@
  * the roster never interleave white text, the picker never touches the field
  * (it starts where the field ends), and the rules line stays running under it.
  * The five-row keypad shares the taller block and still carries a 27px name and
- * a 20px number; the head is a 20px bold gifter and the same 2px menu clock. */
+ * a 20px number; the head is a 20px bold gifter and the same 2px menu clock.
+ * No padding at the bottom: the block ends on the rules seam at 712, so the
+ * last row of the lattice meets that line instead of stopping 3px above it. */
 .pane {
   --pc: #ff965a;
   --u: clamp(27px, 4.26vw, 46px);
@@ -37,7 +39,6 @@
   grid-template-rows: 22px auto 1fr;
   gap: .12em;
   padding-top: .12em;
-  padding-bottom: .12em;
   --lat: rgba(250, 225, 213, .17);
 }
 

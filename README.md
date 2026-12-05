@@ -133,32 +133,45 @@ ledger: it starts its own game, its own bridge process and a temp database.
 ## Layout proof
 
 The vertical canvas is six OBS browser sources, so "the layout is right" is a
-claim about six pages at six exact box sizes. `tests/layout_proof/proof.py`
+claim about six pages at their exact sizes. `tests/layout_proof/proof.py`
 measures it: it boots the real `Server` on a throwaway port, seats a roster by
 pushing one overlay frame over the real bridge socket, then captures every page
-in headless Chrome at its exact box size with a transparent background, reduced
-motion and a pinned clock, and counts pixels.
+in headless Chrome at its exact size (the game at its 720x324 source, the rest
+at their boxes) with a transparent background, reduced motion and a pinned
+clock, and counts pixels.
 
 | pane | box | painted (alpha > 0) | visible ink (alpha >= 32) | empty state | visible ink bbox |
 |---|---|---|---|---|---|
-| game | 634x285 @14,163 | 180,690 | 180,690 | 180,690 painted, **0 ink** | full box |
+| game | 634x285 @14,163 | 180,690 | 180,690 | 233,280 px bed, **0 ink** | full box |
 | notice | 634x44 @14,404 | 18,537 | 10,252 | **0** | (12,9)-(605,38) |
-| hud | 634x40 @14,448 | 18,486 | 10,149 | **0** | (11,2)-(622,40) |
+| hud | 634x40 @14,448 | 17,421 | 9,685 | **0** | (11,5)-(622,40) |
 | players | 634x224 @14,488 | 54,530 | 29,068 | **0** | (12,3)-(623,212) |
 | shells, closed | 634x264 @14,448 | **0** | 0 | **0** | none |
-| shells, open | 634x264 @14,448 | 101,004 | 47,055 | **0** | (12,7)-(623,261) |
+| shells, open | 634x264 @14,448 | 100,953 | 47,060 | **0** | (12,7)-(623,264) |
 | rules | 634x44 @14,712 | 11,184 | 5,470 | **0** | (11,4)-(622,39) |
 
+The game is the one source not captured at its box size. OBS holds it at
+720x324 (its own portrait field) and the scene item scales it onto the canvas
+with scaleX 0.88056 and scaleY 0.87963, i.e. 634x285. Measured at 720x324 the
+page paints all 233,280 px, its canvas is exactly 720x324 at (0,0), and nothing
+leaves the page, so the earlier "field cropped 86x39 px" was the 634x285
+measurement window cutting the page, not the page cutting itself. The composite
+takes the game through that same scale: the browser's scaled render of the page
+is a nearest-neighbour sample of its 720x324 render, pixel for pixel (0 px
+differ at any offset; a Lanczos downscale differs on 23,028 px by up to 129), so
+the layer on the canvas is that sample and the composite checks the scale
+rather than agreeing with a copy of its own output.
+
 The game's page paints an opaque black bed, so every pixel is painted and the
-"empty" column there is the bed, not ink: with no frames it paints 180,690 px
+"empty" column there is the bed, not ink: with no frames it paints 233,280 px
 and 0 px of ink. Every pane that can be empty (no frame, no content, picker
 closed) paints exactly nothing.
 
 Composite check: the six captures pasted at their canvas coordinates against a
 single 720x1280 page with the same six sources as iframes at those same
-coordinates. Both the live pack and the picker pack: **909,099 of 921,600
-pixels bit-identical, 12,501 differ by 1/255, 0 differ by more than 1/255**
-(the 12,501 are alpha rounding where the notice line's antialiased glyph edges
+coordinates. Both the live pack and the picker pack: **908,695 of 921,600
+pixels bit-identical, 12,905 differ by 1/255, 0 differ by more than 1/255**
+(the 12,905 are alpha rounding where the notice line's antialiased glyph edges
 sit over the field; all inside the notice box).
 
 The band is 163..756 = 593 px and the stack is 285 + 40 + 224 + 44 = 593, so
@@ -177,25 +190,27 @@ timeout 300 python3 tests/layout_proof/proof.py < /dev/null   # needs chrome + n
 writes `docs/artifacts/layout-{composite,composite-filled,composite-picker,boxes}.png`
 and `layout-proof.json` (every number above, plus the DOM metrics per box), and
 exits non-zero if any pane that should be empty paints a pixel, if any live
-pane paints nothing, or if the composite differs by more than 1/255.
+pane paints nothing, if the composite differs by more than 1/255, or if any of
+the four line rules below stops holding.
 
-Known gaps this measured, each with the amount:
+What the numbers settled, each measured after the fix:
 
-- **The field is cropped, not scaled.** `#panel` is a fixed 720 px wide, so in a
-  634x285 source the 720x324 canvas sits at x=-43: 43 px are cut on each side
-  and 39 px at the bottom (86 x 39 px, 12% of the field, outside the box). Put
-  the source at 720x324 and let the scene scale it to 634x285, or render the
-  portrait field 634 wide.
-- **The notice line has no overflow policy.** At 27 px it holds 593 px of ink
-  for a 609 px content box, about 43 characters; a 53-character gift notice is
-  cut mid-message at x=605 with no ellipsis. Cap the bridge's notice text at
-  ~43 characters, or ellipsize it.
-- **The hud is tight at the field seam.** Its 40 px figures start at y=2 of a
-  40 px box (the pane's own comment budgets 8 px above them), so the first line
-  almost touches the field. Move the line down 5-6 px.
-- **The rules line drops out while a picker is open** (0 px over 712..756),
-  although `shells.html` says the rules line keeps running under the picker.
-  Keep the guard or the sentence, not both.
+- **The notice line ellipsizes; it does not cut.** Its text needs 725 px in a
+  596 px box (the pane minus its 12 px padding and the 2 px team mark); the last
+  thing painted is the ellipsis, solid to x=605 and antialiased to 613, inside
+  the text box's edge at 621. The bridge's wording is untouched: the line ends
+  "…queued f…", so the recipient is what goes, not the gifter or the gift.
+- **The hud stands on its rule.** Its 40 px figures were 3 px high, with the
+  underline floating below them; they now end on the row above it. The air is
+  5 px, not the 8 px the pane's comment used to claim: the figures' ink is 33 px
+  of the 40 px box, so 8 + 33 + 2 = 43 and the bottom two rows of every figure
+  would sit under the rule.
+- **The rules line keeps running under a picker** (11,184 px, the same line as
+  with the picker closed). The picker is the hud+players block, 448..712; the
+  rules line starts at 712 and nothing covers it, so blanking it was the bug.
+- **The picker ends on the rules seam** at 712 instead of 3 px above it: its
+  bottom padding is gone, so the last row of the lattice meets the line.
+
 
 ## Deployment
 
