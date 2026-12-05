@@ -1,0 +1,398 @@
+# Control API
+
+The WebSocket seam an external bot uses to drive tanktok. Everything here is
+implemented in `game/tanktok/wsserver.py` and `game/tanktok/protocol.py`; the
+bridge's side of the ledger relay is in `bridge/index.mjs`. Line references are
+to this revision.
+
+If a behaviour is not in the code, it is not specified here. Ambiguities are
+called out in [§8](#8-ambiguities-and-stale-comments).
+
+## 1. Transport and auth
+
+One TCP port (`8090` by default) serves both the static pages and the
+WebSocket upgrade (`wsserver.py:8-15`):
+
+| Path | Purpose |
+|---|---|
+| `GET /`, `/index.html`, `/game` | the field; `/game` is the WebSocket upgrade (`?portrait=1` or `?portrait=0` pins this client's render mode) |
+| `GET /control` | operator console |
+| `GET /renderer.js` | canvas renderer |
+| `GET /m/hud.html`, `/m/players.html`, `/m/notice.html`, `/m/shells.html`, `/m/rules.html` | portrait panes |
+
+Static routes: `wsserver.py:83-96`. The upgrade is same-origin checked when the
+client sends `Origin` (`wsserver.py:31-33`); a browser on another site cannot
+open the socket through a viewer.
+
+Every socket starts as `viewer` (`wsserver.py:105-113`). Roles are promoted by
+an `auth` text frame:
+
+```json
+{"t":"auth","role":"bridge","token":"<bridge token>"}
+{"t":"auth","token":"<operator token>"}
+```
+
+- Operator auth may also travel as `?op=<token>` on the upgrade URL
+  (`wsserver.py:17-21,153-159`).
+- Operator reply: `{"ok":true,"operator":true}` or `{"ok":false,"operator":false}`
+  (`wsserver.py:1303-1307`).
+- Bridge reply: `{"ok":true,"role":"bridge"}` or `{"ok":false,"role":"viewer"}`
+  (`wsserver.py:1291-1301`).
+- The bridge token is only checked for `role:"bridge"`; presenting it without
+  that role does nothing.
+
+Token sources, first hit wins (`game/tanktok/operator.py:9-14,32-37`):
+
+| Token | Sources |
+|---|---|
+| operator | `--operator-token`, `TANKTOK_OPERATOR_TOKEN`, first line of `/etc/tanktok/operator.token` (`TANKTOK_OPERATOR_TOKEN_FILE` overrides) |
+| bridge | `--bridge-token`, `TANKTOK_BRIDGE_TOKEN`, first line of `/etc/tanktok/bridge.token` (`TANKTOK_BRIDGE_TOKEN_FILE` overrides) |
+
+No token configured means **no role exists**. There is no address fallback and
+no fail-open branch: an unconfigured bridge token does not make viewers
+controllers (`wsserver.py:23-29,1309-1315`).
+
+Only one bridge socket is remembered at a time (`self.bridge`, set at
+`wsserver.py:1296`). A second bridge auth replaces the pointer; nothing kicks
+the old socket.
+
+## 2. Roles and permissions
+
+| Role | Can read frames | Can steer (`aim`/`power`/`fire`) | Can `unseat` | `overlay`/`effect` | Operator verbs | Ledger relay |
+|---|---|---|---|---|---|---|
+| `viewer` | yes | no | no | no | no | no |
+| `bridge` | yes | yes | yes | yes | no | receives them |
+| `operator` | yes | yes | yes | yes | yes | yes |
+
+- Steering is gated by `_may_control`: `operator` or `bridge` only
+  (`wsserver.py:1309-1315,1245-1252`).
+- `overlay` and `effect` are the only two operator commands a bridge may send;
+  every other operator verb is operator-only (`wsserver.py:1227-1233`).
+- Ledger commands are accepted from an operator and relayed to the bridge; a
+  viewer sending one gets the same refusal path as any operator command.
+- `takeover <i>` locks one tank to the operator socket that set it
+  (`wsserver.py:1377-1384`). While set:
+  - a non-operator socket is refused with `"takeover"` (`wsserver.py:1624-1627`);
+  - an operator steering a different tank is refused with `"takeover-other"`
+    (`wsserver.py:1628-1630`);
+  - `takeover` is cleared by `release`, by a mode switch
+    (`wsserver.py:1510-1511`), and by the start of any new match
+    (`wsserver.py:469-475`).
+- `control_result` is accepted only from the bridge (`wsserver.py:1219-1224`).
+
+## 3. Server → client frames
+
+All server frames are binary. Byte 0 is the message type
+(`protocol.py:3-25`).
+
+### `0x01` FULL
+
+```
+[0x01][cols: u8][rows: u8][cell records...]
+```
+
+The whole grid, one 14-byte record per cell (`protocol.py:104-109`). Sent first
+on every connection and after a grid resize (`wsserver.py:35-38,444-464`). A
+portrait client gets the same records cropped to the battlefield band with
+text glyphs blanked to spaces (`wsserver.py:413-420`, `protocol.py:141-172`);
+its header carries the cropped height, not the full grid height.
+
+### `0x02` DELTA
+
+```
+[0x02][cell records...]
+```
+
+Only changed cells, never empty (`protocol.py:174-180`). Chrome-only deltas that
+vanish under the portrait crop are not sent to that client
+(`wsserver.py:432-442`).
+
+### `0x03` STATE
+
+```
+[0x03][UTF-8 JSON]
+```
+
+Sent at 4 Hz and whenever the JSON changes (`wsserver.py:69,836-856`). One
+`event` is attached at most once (`wsserver.py:847-852`).
+
+### Cell record
+
+Little endian `<HHI6B`, 14 bytes (`protocol.py:27-33,60-61`):
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | u16 | `x` column |
+| 2 | u16 | `y` row |
+| 4 | u32 | `cp` Unicode codepoint |
+| 8 | 3×u8 | `fg` R,G,B |
+| 11 | 3×u8 | `bg` R,G,B |
+
+## 4. State JSON
+
+The base shape comes from `Arena.state()` (`arena.py:219-253`); the server adds
+its own keys (`wsserver.py:778-816`); the bridge's `overlay` payload is merged
+on top (`wsserver.py:781-782`, built at `bridge/index.mjs:575-668`).
+
+| Key | Type | Meaning |
+|---|---|---|
+| `mode` | `"two"` \| `"single"` | match mode (`arena.py:228`) |
+| `phase` | string | the battle's `Phase` name: `INTRO`, `AIMING`, `AI_THINKING`, `FLIGHT`, `IMPACT`, `SETTLE`, `DESTRUCTION`, `BLESSING` (`vendor/terminaltanks/tanks/ui/hud.py:11-19`), or the synthesized `RESULT`/`INTERLUDE` outside a battle (`arena.py:222-226`) |
+| `turn` | int | tank index the game is acting on (`arena.py:229`) |
+| `round` | int | round number (`arena.py:230`) |
+| `wins` | `[int,int]` | per-team round wins (`arena.py:231`) |
+| `finished` | bool | match over (`arena.py:232`) |
+| `paused` | bool | server pause flag; server-owned, overlay cannot forge it (`wsserver.py:799`) |
+| `likesToNextSpecial` | int | present but always `0`: the base game has no such counter (`arena.py:233`). The bridge keeps its own like counter but does not publish this key. |
+| `tanks` | array | `{index, team, hp, max_hp, alive, ammo, charge}` (`arena.py:234-245`) |
+| `wind` | int | signed whole units; **omitted between rounds** (`arena.py:245-247`) |
+| `map` | string | map name (`arena.py:248`) |
+| `selected_shell` | object | `{n, name}`; only while a battle scene is on top (`arena.py:249-252`) |
+| `bots` | array of bool | per tank, whether the server's bot holds it (`wsserver.py:800`) |
+| `layout` | object | always present (`wsserver.py:772-776,801-804`) |
+| `event` | object | `{kind,text,team,id,ms}`, at most one, omitted when none (`arena.py:128-138`, `wsserver.py:847-852`) |
+| `viewers` | array | from the bridge: `{name,id,team,credits,coins,follower,bot,up}` (`bridge/index.mjs:589-606`). If a frame lacks `coins`, the server fills it from `credits` (`wsserver.py:786-796`). |
+| `now` | int | bridge epoch ms, for clock offset (`bridge/index.mjs:579`) |
+| `ffa` | bool | Free For All mode (`bridge/index.mjs:583`) |
+| `currency` | `"coins"` \| `"likes"` | what `credits` counts (`bridge/index.mjs:584`) |
+| `notice` | object \| null | `{for,text}` transient public line (`bridge/index.mjs:585-587`) |
+| `turn_viewer` | object \| null | `{name,id,team,credits,follower,bot}` plus optional `aim`, `power` (`bridge/index.mjs:608-626`) |
+| `turn_ends_at` | int \| null | absolute epoch ms deadline (`bridge/index.mjs:628-643`) |
+| `turn_seconds` | number \| null | snapshot seconds left, older readers only (`bridge/index.mjs:633-642`) |
+| `turn_total` | number \| null | turn length in seconds, 30 + Roses, capped 60 (`bridge/index.mjs:636-642`) |
+| `shell_menu` | object \| null | `{viewer,gifter,team,seconds,total,page,shells:[{n,key,name}]}` (`bridge/index.mjs:645-665`) |
+
+`event.kind` is the arena event bus's name and is an open string, not an enum.
+Known producers include `intro`, `banner`, `shell`, `hit` and `notice`
+(`arena.py:128-138`). `event.id` increments per occurrence and is intended for
+client-side dedupe (`wsserver.py:849-851`).
+
+`layout` (`wsserver.py:128-131,772-776`):
+
+```json
+{"force": false, "portrait": false,
+ "panes": {"hud": true, "players": true, "notice": true, "shells": true, "rules": true}}
+```
+
+`panes` controls which portrait panes an OBS source shows. It is panel state;
+the server never arranges OBS scenes itself.
+
+## 5. Client → server commands
+
+Every command is one UTF-8 JSON text frame. Parsing is bounded: >64 KiB or
+nesting deeper than 32 is not a command (`protocol.py:65-95`). A malformed frame
+drops that client only (`wsserver.py:1205-1211`).
+
+### Common and steering
+
+| Command | Fields | Who | Reply |
+|---|---|---|---|
+| `auth` | `role?`, `token` | any | `{ok, operator}` or `{ok, role}` |
+| `state` | — | any | one immediate `0x03` binary frame (`wsserver.py:1235-1236`) |
+| `aim` | `i` (tank index), `a` (angle) | operator, bridge | `{ok, cmd:"aim", i}` or refusal (`wsserver.py:1245-1263`) |
+| `power` | `i`, `p` (power) | operator, bridge | `{ok, cmd:"power", i}` or refusal |
+| `fire` | `i`, `nonce?` | operator, bridge | `{ok, cmd:"fire", i}` or refusal |
+| `unseat` | `i` | operator, bridge | `{ok, cmd:"unseat", i}` (`wsserver.py:1264-1271`) |
+
+- `i` is the **tank index from `tanks[]`**, not the team (`protocol.py:47`).
+- `aim` stores the angle and keeps the stored power; `power` keeps the angle
+  (`protocol.py:37-39`). The server keeps the last accepted pair per tank
+  (`wsserver.py:1644-1650`).
+- Angle is clamped to `2..178`, power to `1..100`, in the panel layer
+  (`wsserver.py:1645-1650`). The chat grammar uses `10..100` power
+  (`operator.py:39-40`); the raw command is wider.
+- `nonce` is optional and ignored by the server; it exists for client-side
+  correlation (`protocol.py:39`, `bridge/turn.mjs:452-454`).
+- A steering command is **not queued**. It succeeds only while the named tank is
+  the current tank and the phase is `AIMING` (`wsserver.py:1634-1642`).
+- Accepted steering benches that tank's bot for the rest of the turn
+  (`wsserver.py:551-563,1262`).
+
+### Operator verbs
+
+| Command | Fields | Reply (on success) | Notes |
+|---|---|---|---|
+| `pause` | — | `{ok:true, paused:true}` | stops stepping (`wsserver.py:1371-1373`) |
+| `resume` | — | `{ok:true, paused:false}` | (`wsserver.py:1374-1376`) |
+| `takeover` | `i` | `{ok:true, takeover:i}` | locks the tank; bad/missing index → `bad-args` (`wsserver.py:1377-1384`) |
+| `release` | — | `{ok:true, takeover:null}` | (`wsserver.py:1385-1388`) |
+| `inject` | `text`, and `i` or `team` | `{ok:true, index, applied:[...], parsed:{...}}` | parses the chat grammar and applies aim/power/fire (`wsserver.py:1474-1493`) |
+| `mode` | `value:"single"\|"two"` | `{ok:true, mode, restarted:true}` | refused mid-round (`wsserver.py:1500-1512`) |
+| `layout` | `force?`, `portrait?`, `panes?` | `{ok:true, cmd:"layout", layout:{...}}` | merges; unknown pane ids ignored; a non-boolean refuses the whole command (`wsserver.py:1398-1434`) |
+
+`inject` selects its tank by `i`, else `team` (0/1), else the operator's
+takeover, else the current turn (`wsserver.py:1437-1472`).
+
+`layout.portrait` is the **default** render mode for clients that did not put
+`?portrait` on the URL; a client flag outranks it (`wsserver.py:380-384`). The
+arena itself stays in one landscape world.
+
+### Overlay and effects
+
+| Command | Fields | Who | Reply |
+|---|---|---|---|
+| `overlay` | `data` (object) | operator, bridge | none; merged into every `0x03` (`wsserver.py:1237-1241`) |
+| `effect` | `kind` + args | operator, bridge | text JSON from the effect (`wsserver.py:1242-1244,1514-1542`) |
+
+`overlay.data` is sticky: silence never clears it. A match end/restart or an
+operator reset clears it (`wsserver.py:246-249,765-770`). Sending
+`{"t":"overlay","data":{"shell_menu":null}}` removes just that overlay key.
+
+`effect` kinds (`wsserver.py:1514-1542`):
+
+| `kind` | Fields | Success reply |
+|---|---|---|
+| `heal` | `i`, `amount?` (default 1) | `{ok:true, healed, hp, max_hp, reason:""}` (`effects.py:104-128`) |
+| `shell` | `i`, `key` | `{ok:true, key, previous, name, reason:""}` (`effects.py:131-155`) |
+| `special` | — | Special Round result (`effects.py` `special_round`) |
+
+Effect refusals carry a `reason` such as `no-scene`, `finished`, `no-tank`,
+`destroyed`, `full`, `bad-amount`, `unknown-key` (`effects.py:104-155`).
+
+For `shell`, the numbered slot `n` is read from the **currently open**
+`shell_menu` overlay entry; without one it defaults to `1`
+(`wsserver.py:1529-1537`).
+
+### Relayed ledger commands
+
+These are accepted from an operator, forwarded to the bridge, executed there,
+and answered to the operator when the bridge replies (`wsserver.py:1272-1273,
+1317-1355`). The game does not own the ledger.
+
+| Command | Fields | Bridge behaviour |
+|---|---|---|
+| `seat` | `user` (or `user_id`), `team?` (`"A"`/`"B"`/`0`/`1`) | joins the smaller team, then moves to `team` if given (`bridge/index.mjs:370-377`) |
+| `kick` | `user` | unseats; coins stay banked (`bridge/index.mjs:379-385`) |
+| `credits` | `user`, `amount` (or `add`/`coins`), `mode:"add"\|"set"` | sets or adds coin balance (`bridge/index.mjs:387-402`) |
+| `reset` | `scope:"ledger"\|"likes"\|"all"` (default `ledger`) | wipes balances and clears the live turn (`bridge/index.mjs:404-435`) |
+| `ffa` | `on?` (omitted flips) | toggles Free For All and the turn currency (`bridge/index.mjs:437-446`) |
+
+Game-side envelope to the bridge: `{"t":"control","id":n,"cmd":...,...}`.
+Bridge answer: `{"t":"control_result","id":n,"ok":bool,"detail":{...}}`
+(`bridge/index.mjs:451-456`; `wsserver.py:1337-1352`). The operator never sees
+the internal `id`; its reply is `{ok, cmd, detail?}`. With no bridge connected
+the relay fails immediately with `{"ok":false,"reason":"no-bridge","cmd":...}`.
+
+## 6. Worked examples
+
+### 6.1 Seat a player, then fire at 45° / 70 power
+
+Connect to `ws://<host>:8090/game` and authenticate as operator. Every frame
+below is text; the replies are text JSON unless noted.
+
+```json
+→ {"t":"auth","token":"dev"}
+← {"ok":true,"operator":true}
+
+→ {"t":"seat","user":"123","team":"A"}
+← {"ok":true,"cmd":"seat","detail":{"user":"123","team":"A"}}
+```
+
+Seating is a ledger action, not a game action. Now wait for the game to be
+`AIMING` on team A's tank. Read `tanks[]` from any `0x03` frame (or send
+`{"t":"state"}` for one immediately) and use that tank's `index`; the usual
+values are `0` for team A and `1` for team B.
+
+```json
+→ {"t":"aim","i":0,"a":45}
+← {"ok":true,"cmd":"aim","i":0}
+
+→ {"t":"power","i":0,"p":70}
+← {"ok":true,"cmd":"power","i":0}
+
+→ {"t":"fire","i":0,"nonce":"shot-1"}
+← {"ok":true,"cmd":"fire","i":0}
+```
+
+If any of the three returns `ok:false`, the reply names why. `not-aiming`
+means the phase is not `AIMING`; `not-your-turn` means it is `AIMING` on a
+different tank; `takeover` means an operator holds that tank.
+
+### 6.2 Open a shell picker and load a shell
+
+The picker is an overlay object; loading is an `effect`. Both are operator or
+bridge commands, so a viewer cannot do this directly (the bridge does it for
+them when a gift opens the menu).
+
+Open the picker by publishing a `shell_menu`:
+
+```json
+→ {"t":"overlay","data":{"shell_menu":{
+    "viewer":"123","gifter":"alex","team":0,
+    "seconds":20,"total":20,"page":1,
+    "shells":[
+      {"n":1,"key":"foxfire","name":"FOXFIRE"},
+      {"n":2,"key":"paradox","name":"PARADOX"}
+    ]}}}
+```
+
+The panes now render it, and the next `0x03` carries the same `shell_menu`.
+Load one shell for tank `0`:
+
+```json
+→ {"t":"effect","kind":"shell","i":0,"key":"foxfire"}
+← {"ok":true,"key":"foxfire","previous":"standard","name":"FOXFIRE","reason":""}
+```
+
+The game records the menu slot (`n`) for that tank and `selected_shell` in the
+next state becomes `{"n":1,"name":"FOXFIRE"}` (`wsserver.py:1529-1538`,
+`arena.py:249-252`). Close the picker with:
+
+```json
+→ {"t":"overlay","data":{"shell_menu":null}}
+```
+
+## 7. Refusals and errors
+
+A refusal is a text JSON object. Steering refusals also carry the game's own
+`phase` and `turn` so the caller can compare them with its last state frame
+(`wsserver.py:1544-1567`).
+
+| `reason` | Where | Meaning |
+|---|---|---|
+| `refused-role` | `aim`/`power`/`fire`/`unseat` from a viewer; `control_result` from a non-bridge (`wsserver.py:1221-1222,1248-1251,1265-1267`) | the socket has no role that may do this |
+| `refused-auth` | operator verb from a non-operator (`wsserver.py:1231-1232`) | not the operator |
+| `no-bridge` | relayed ledger command (`wsserver.py:1323-1324`) | no bridge socket is connected |
+| `paused` | steering while paused (`wsserver.py:1558-1559`) | the match is not stepping |
+| `finished` | steering after the match (`wsserver.py:1560-1561`) | match is over |
+| `not-aiming` | steering (`wsserver.py:1562-1563`) | phase is not `AIMING` |
+| `not-your-turn` | steering refusal summary (`wsserver.py:1564-1565`) | phase is `AIMING` on another tank |
+| `bad-index` | `_control` (`wsserver.py:1618-1620`) | `i` is missing or not an int |
+| `takeover` | steering by a non-operator while taken over (`wsserver.py:1624-1627`) | an operator holds that tank |
+| `takeover-other` | operator steering a different tank during takeover (`wsserver.py:1628-1630`) | the takeover names another index |
+| `no-battle` | steering (`wsserver.py:1632-1633`) | no battle scene is live |
+| `not-remote` | steering (`wsserver.py:1639-1641`) | the game does not treat that tank as externally driven |
+| `error: <msg>` | steering (`wsserver.py:1642`) | the game raised while checking control |
+| `bad-args` | `takeover`, `inject`, `layout`, `effect` (`wsserver.py:1379-1380,1477-1480,1408-1426,1516-1528`) | missing or wrong-typed field |
+| `bad-text` | `inject` (`wsserver.py:1476-1477`) | the chat text parsed to nothing |
+| `bad-mode` | `mode` (`wsserver.py:1502-1503`) | value is not `single` or `two` |
+| `round-in-progress` | `mode` (`wsserver.py:1504-1505`) | cannot switch while a round is live |
+| `start-failed: <msg>` | `mode` (`wsserver.py:1508-1509`) | the new match failed to start |
+| `unknown-command` | any operator verb routed through `_operate` (`wsserver.py:1396`) | verb is not implemented |
+| `unknown-kind: <k>` | `effect` (`wsserver.py:1541-1542`) | effect kind is not `heal`, `shell` or `special` |
+| `no-scene` / `finished` / `no-tank` / `destroyed` / `full` / `bad-amount` / `unknown-key` | effect replies (`effects.py:104-155`) | the game refused the effect; see §4 |
+| `missing user` / `unknown user` / `unknown scope <s>` | bridge `detail.reason` (`bridge/index.mjs:371-407`) | ledger command had no user or a bad reset scope |
+
+A malformed JSON frame, invalid UTF-8, or a frame over 64 KiB drops the client
+(`wsserver.py:1205-1211`, `protocol.py:65-95`); it is not a cited refusal.
+
+## 8. Ambiguities and stale comments
+
+- **Viewer steering.** The comment block at `wsserver.py:119-123` says ordinary
+  viewers may aim/power/fire the current tank. The implemented role model does
+  not: `_may_control` admits only `operator` and `bridge` (`wsserver.py:1309-1315`),
+  and steering refused with `refused-role` otherwise. Treat the code as the
+  contract; the comment is stale.
+- **`unseat` has no `reason` on refusal.** It returns `{"ok":false,"cmd":"unseat","i":i}`
+  when `_unseat` returns false (`wsserver.py:1270-1271`), which happens for a
+  bad index or when an operator takeover owns that tank (`wsserver.py:608-611`).
+  The two cases are not distinguished.
+- **`fire` without a prior aim/power** uses the values already stored for that
+  tank (`wsserver.py:1644-1650`); the starting values are the tank's current
+  angle/power. No separate "unset" error exists.
+- **`likesToNextSpecial` is always 0** from the game (`arena.py:233`); the
+  bridge's like counter is internal and not published under this key. Do not
+  rely on it.
+- **`takeover` is not per-socket except for the owner check on steering.** The
+  owner socket is stored (`wsserver.py:1382`) but `release` from any operator
+  clears it (`wsserver.py:1385-1388`).

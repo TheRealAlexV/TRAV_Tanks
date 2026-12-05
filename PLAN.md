@@ -4,7 +4,11 @@ A TikTok LIVE tank battle. Viewers buy turns with gifts (or with likes in free-f
 
 Everything is named **tanktok**: the domain `tanktok.therealalexv.com`, the CT, the systemd units, the repo, the database.
 
-Status: **plan v5, for review**. Nothing is built.
+Status: **built and deployed.** The headless game, WebSocket panel, Node
+bridge, vendored portrait patches, systemd units and the Python/Node test
+suites are all in the tree. See [`README.md`](README.md) for the architecture
+and how to run it, and [`docs/CONTROL-API.md`](docs/CONTROL-API.md) for the
+WebSocket control surface. The v5 sections below remain as the design record.
 
 ---
 
