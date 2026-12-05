@@ -265,15 +265,15 @@
       ],
       "bbox32": [
         11,
-        5,
+        4,
         622,
         40
       ],
       "edges": {
-        "bottom": 620,
+        "bottom": 619,
         "left": 0,
         "right": 0,
-        "top": 58
+        "top": 59
       },
       "edges32": {
         "bottom": 610,
@@ -283,9 +283,9 @@
       },
       "empty": 0,
       "empty_ink": 0,
-      "ink": 7855,
-      "ink32": 9070,
-      "painted": 18110
+      "ink": 8144,
+      "ink32": 9403,
+      "painted": 18681
     },
     "notice": {
       "bbox": [

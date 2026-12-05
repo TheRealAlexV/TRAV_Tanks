@@ -21,8 +21,10 @@
  * AIM and POWER are read straight off the bridge: st.aim is degrees (integer),
  * st.power is 0..100. The unit letter is bold and underlined - a reader who has
  * only ever seen the game knows A for angle and P for power. Absent reads as a
- * dim "--"; the field never invents a shot. Underline colour is the mint accent
- * the owner asked to keep; the value stays warm-neutral like every other figure.
+ * dim "--"; the field never invents a shot. The underline is the letter's own
+ * ink, not the mint accent: mint stays reserved for the Team A score letter, so
+ * the mark reads as part of its glyph instead of as a second hue. The value
+ * stays warm-neutral like every other figure.
  *
  * Wind rides here because the field draws no text. WIND >>2 reads left to
  * right as "this way, this much". Absent wind (between rounds) hides the token;
@@ -56,6 +58,13 @@
      it was. The glyphs' feet end on the row above the rule. */
   height: 1.258em;
   padding-top: .0741em;
+  /* 1px of ground between the line and the rule, so the unit underline can sit
+     under its letter and still read as a mark rather than the rule's top edge.
+     Taken from the line's own top air: the row is bottom-anchored, so this
+     lifts the type instead of growing the 40px box. One px is the ceiling - the
+     proof holds the HUD's top air at 4px, and two px would put the clock's
+     crown at row 3. */
+  margin-bottom: 1px;
   animation: rise .5s cubic-bezier(.2, .85, .2, 1) both;
 }
 
@@ -71,36 +80,40 @@
 /* One figure size with the team panels: the score no longer outgrows its own
    line. */
 .sc em { font-size: 1em; font-weight: 700; font-style: normal; line-height: .9; }
+/* The score separator: a mid-height bar on the digits' optical centre. The
+   middot it replaced sat below the digit centre and shrank to a 3px dot at 1x,
+   so A2 . 1B collapsed to "A2 1B". A real bar, 8x4 at 1x, keeps the scores
+   apart without leaning on letter-space. */
 .sc .dash {
   font-size: .74em;
-  color: var(--ink-3);
+  width: .4em;
+  height: .2em;
+  align-self: center;
+  transform: translateY(-1px);
+  background: var(--ink-3);
+  border-radius: 1px;
   margin: 0 .08em;
 }
 
-/* AIM / POWER: a bold, underlined unit letter and its value. The mint bar is a
-   positioned pseudo (see ::after) so it paints over the glyph shadow on a line
-   whose feet already rest on the rule. */
+/* AIM / POWER: a heavy, underlined unit letter and its value. The mark is the
+   letter's own ink colour: a mint bar under a cream letter read as a second,
+   unrelated hue, so the underline is currentColor and the mint stays where it
+   means something - the Team A letter in the score. The extra weight comes from
+   a hairline text-stroke, because the mono face's 700 is the only bold it ships
+   and it measures the same stem as every other letter on the line. */
 .stat { display: inline-flex; align-items: baseline; gap: .18em; }
 .stat .unit {
   font-family: var(--mono);
   font-size: .74em;
   font-weight: 700;
+  -webkit-text-stroke: .7px currentColor;
   line-height: 1;
   color: var(--ink);
-  position: relative;
   letter-spacing: .02em;
-}
-/* The underline: a bar drawn over the letter's own feet. A text-decoration or a
-   background bar both fall behind the glyph shadow here, because the line's feet
-   already sit on the rule - so the bar is a positioned pseudo painted on top. */
-.stat .unit::after {
-  content: "";
-  position: absolute;
-  left: -.02em;
-  right: -.02em;
-  bottom: 1px;
-  height: 1.5px;
-  background: #5ae6a0;
+  text-decoration-line: underline;
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1px;
+  text-underline-offset: .5px;
 }
 .stat .val {
   font-size: 1em;
@@ -159,7 +172,7 @@
     <span class="sc" id="score">
       <b class="ta" id="ta">A</b>
       <em class="fig" id="sa">2</em>
-      <span class="dash" aria-hidden="true">&#183;</span>
+      <span class="dash" aria-hidden="true"></span>
       <em class="fig" id="sb">1</em>
       <b class="tb" id="tb">B</b>
     </span>
