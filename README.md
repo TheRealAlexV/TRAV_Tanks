@@ -111,6 +111,25 @@ They add `game/` to `sys.path` themselves (`tests/m1_headless.py:31`) and
 import `tanktok` so the vendored tree is on the path. Bridge tests use Node's
 own runner: `cd bridge && npm test` (`node --test tests/run.mjs`).
 
+### Event-to-pixel proof
+
+`tests/m21_e2e_event_to_pixel.py` drives the whole chain with the real bridge,
+real game and real pages on throwaway ports. It sends a TikBox gift envelope
+(a new viewer is seated and granted a turn), then chat `a:45 p:70`, then chat
+`fire`; the bridge grammar turns those into the game's aim/power/fire
+commands. Headless Chrome renders the 634×285 field and the 634×44 notice
+pane, and the test decodes the captured PNGs to assert real pixels changed.
+
+```sh
+timeout 180 python3 tests/m21_e2e_event_to_pixel.py < /dev/null
+```
+
+Exit 0 means every assertion passed. It writes
+`tests/artifacts/m21_shot_field.png`, `tests/artifacts/m21_shot_notice.png`
+and a small `m21_shot_state.json`; the images are gitignored and recreated on
+each run. The test never touches port 8090, the live bridge or the production
+ledger: it starts its own game, its own bridge process and a temp database.
+
 ## Deployment
 
 `deploy/README.md` is the runbook. Two systemd units on the CT:

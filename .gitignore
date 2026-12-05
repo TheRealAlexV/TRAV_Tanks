@@ -18,3 +18,7 @@ node_modules/
 *.key
 bridge.env
 operator.token
+
+# M21 proof captures are recreated by the test.
+tests/artifacts/*.png
+tests/artifacts/*.json
