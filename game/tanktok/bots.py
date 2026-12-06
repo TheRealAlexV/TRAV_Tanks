@@ -200,34 +200,101 @@ class BotDriver:
         draw = random.Random(seed_str).random() if seed_str else self.rng.random()
         return 0 if draw < bias else 1
 
-    def _half_resolved(self, state: dict) -> bool:
-        """True once the round is more than half resolved (at least one tank damaged).
-
-        In tanktok, MAX_HP is small (3 hearts per tank). Once any tank takes damage, the
-        round has entered its resolution phase and the destined winner's error budget
-        tightens by 0.25 (PLAN 5.11 / requirement 4), bending the round to its target.
-        """
-        for tank in state["tanks"]:
-            if tank["hp"] < tank["max_hp"]:
-                return True
-        return False
-
     # -- aiming --------------------------------------------------------------
     def _choose_shot(self) -> tuple[float, float]:
-        state = self.arena.state()
-        angle, power = self._base_shot()
-
-        sigma = self.cfg.error_deg / max(self._skill, 1e-6)
-        jitter = self.cfg.power_jitter
-        if (self._destined is not None and self.tank_index == self._destined
-                and self._half_resolved(state)):
-            # Targeted winner: tighten its whole error budget (angle and power) as the
-            # round closes, so the drawn winner actually closes it.
-            sigma *= 0.25
-            jitter *= 0.25
+        if self._destined is not None and self.tank_index == self._destined:
+            # Targeted winner: aim like a competent player. The shot is solved
+            # against the round's ACTUAL wind vector (centred on the foe), and the
+            # error budget is tight from the round's first shot. Waiting for the
+            # half-resolved flag left the opening exchange to a coin flip whenever
+            # the wind was blowing, which broke the win_bias promise (0.54).
+            angle, power = self._winner_shot()
+            sigma, jitter = 0.15, 0.2
+        else:
+            angle, power = self._base_shot()
+            sigma = self.cfg.error_deg / max(self._skill, 1e-6)
+            jitter = self.cfg.power_jitter
         angle += self.rng.gauss(0.0, sigma)
         power += self.rng.gauss(0.0, jitter)
         return max(1.0, min(179.0, angle)), max(1.0, min(100.0, power))
+
+    def _winner_shot(self) -> tuple[float, float]:
+        """The destined side's shot, centred on the foe with the round's real wind."""
+        battle = getattr(self.arena, "battle", None)
+        if battle is None or battle.current.index != self.tank_index:
+            return self._default_shot()
+        base = self._base_shot()
+        centred = self._refine_centred(battle, base[0], base[1])
+        return centred if centred is not None else base
+
+    def _refine_centred(self, battle, base_angle: float,
+                        base_power: float) -> Optional[tuple[float, float]]:
+        """Land the shot nearest the foe's centre, with the round's actual wind.
+
+        ``_base_shot`` is wind-compensated but returns the first candidate that
+        hits, which under wind can graze the tank edge and leave the destined
+        side's own small error to decide the round. Take that known hitting angle
+        and sweep it in 0.1-degree steps, keeping the impact with the most margin
+        on each side. The base angle is a hit, so the centre is inside the sweep.
+        """
+        from tanks.battle.physics import ImpactKind
+
+        world = battle.world
+        me = battle.current
+        foes = [t for t in world.tanks if t.team != me.team and t.alive]
+        if not foes:
+            return None
+        foe = min(foes, key=lambda t: abs(t.x - me.x))
+        phys, g = world.physics, world.physics.cfg.gravity
+        base_deg = float(base_angle) if me.facing > 0 else 180.0 - float(base_angle)
+        power, midy = float(base_power), foe.y + foe.height / 2.0
+
+        def impact_at(deg, pw):
+            deg = max(2.0, min(88.0, deg))
+            angle = deg if me.facing > 0 else 180.0 - deg
+            launch = phys.make_launch(me.launch_origin(angle), angle, pw, g, world.wind)
+            imp = phys.trace(launch, world.owner_probe(me.index),
+                             dt=0.02, max_time=10.0).impact
+            return imp, angle
+
+        def sweep(centre_deg, pw, span):
+            best, near = None, None
+            for i in range(-span, span + 1):              # 0.1-degree steps
+                imp, angle = impact_at(centre_deg + i * 0.1, pw)
+                score = abs(imp.x - foe.x) + abs(imp.y - midy)
+                if imp.kind is ImpactKind.TANK:
+                    if best is None or score < best[0]:
+                        best = (score, angle, pw)
+                elif near is None or score < near[0]:
+                    near = (score, angle, pw)              # closest blast still damages
+            return best, near
+
+        best, near = sweep(base_deg, power, 40)           # +/- 4 degrees around the hit
+        if best is not None:
+            return float(best[1]), float(best[2])
+
+        # The base angle was a hit in the AI's model but not under the live probe
+        # (wind can push the shell into a hill in front). Search every viable
+        # power and arc against the real probe, then centre that. If no direct hit
+        # exists, land as close as possible so the blast still reaches the tank.
+        dx = abs(foe.x - me.x)
+        closest = near
+        for pw in (100, 85, 70, 55, 40):
+            v = phys.speed_for(pw)
+            s = g * dx / (v * v)
+            if s >= 1.0:
+                continue
+            theta = math.degrees(0.5 * math.asin(s))
+            for base in (theta, 90.0 - theta):
+                hit, near = sweep(base, pw, 120)          # +/- 12 degrees
+                if hit is not None:
+                    fine, _ = sweep(hit[1] if me.facing > 0 else 180.0 - hit[1], pw, 20)
+                    return float((fine or hit)[1]), float(pw)
+                if near is not None and (closest is None or near[0] < closest[0]):
+                    closest = near
+        if closest is not None:
+            return float(closest[1]), float(closest[2])
+        return None
 
     def _base_shot(self) -> tuple[float, float]:
         """Aim at the enemy tank's current x with M1's solver; coarse-sweep on failure."""

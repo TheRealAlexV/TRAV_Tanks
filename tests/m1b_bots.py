@@ -71,6 +71,12 @@ def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -
     destined_rounds = 0
     destined_wins = 0
     total_frames = 0
+    # Damage each side dealt, split by role, so a targeted fix cannot pass by
+    # quietly making the non-destined side miss.
+    role_hits = {"destined": 0, "other": 0}
+    role_shots = {"destined": 0, "other": 0}
+    destined_now = None
+    prev_hp = None
 
     arena = None
     drivers: list[BotDriver] = []
@@ -87,10 +93,15 @@ def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -
         if arena is None or arena.finished():
             if arena is not None:
                 archived_bot_shots += sum(d.shots for d in drivers)
+                for d in drivers:
+                    role = "destined" if d.tank_index == destined_now else "other"
+                    role_shots[role] += d.shots
             arena = Arena().start(mode, match_seed)
             arena.dt = FRAME
             drivers = [BotDriver(arena, i, make_cfg(i, match_seed))
                        for i in (0, 1) if i != human_tank]
+            destined_now = getattr(drivers[0], "_destined", None) if drivers else None
+            prev_hp = None
             match_seed += 1
             prev_wins = arena.state()["wins"]
             now = 0.0
@@ -100,6 +111,19 @@ def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -
         arena.step()
         total_frames += 1
         state = arena.state()
+
+        if destined_now is None and drivers:
+            # The round's destiny is drawn on the driver's first tick.
+            destined_now = getattr(drivers[0], "_destined", None)
+
+        hp = {t["index"]: t["hp"] for t in state["tanks"]}
+        if prev_hp is not None and destined_now is not None:
+            for idx, value in hp.items():
+                if value < prev_hp.get(idx, value):
+                    shooter = 1 - idx if len(hp) == 2 else idx
+                    role = "destined" if shooter == destined_now else "other"
+                    role_hits[role] += 1
+        prev_hp = hp
         if now > round_deadline:
             raise RuntimeError(f"no round resolved in 600 virtual seconds: {state}")
 
@@ -147,6 +171,9 @@ def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -
 
         now += FRAME
 
+    for d in drivers:
+        role = "destined" if d.tank_index == destined_now else "other"
+        role_shots[role] += d.shots
     archived_bot_shots += sum(d.shots for d in drivers)
     total_shots = archived_bot_shots + human_shots
 
@@ -162,6 +189,8 @@ def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -
         "fallbacks": sum(d.fallback_used for d in drivers),
         "destined_rounds": destined_rounds,
         "destined_wins": destined_wins,
+        "role_hits": role_hits,
+        "role_shots": role_shots,
     }
 
 
@@ -203,12 +232,20 @@ def main() -> int:
               lambda i, ms: BotConfig(targeted=True, win_bias=target, seed=ms))
     achieved = s3["wins"][0] / s3["rounds"]
     destined = s3["destined_wins"] / s3["destined_rounds"] if s3["destined_rounds"] else 0.0
+    rh, rs = s3["role_hits"], s3["role_shots"]
+    dest_rate = rh["destined"] / rs["destined"] if rs["destined"] else 0.0
+    other_rate = rh["other"] / rs["other"] if rs["other"] else 0.0
     print(f"soak3 targeted 50 rounds: tank0={s3['wins'][0]} tank1={s3['wins'][1]} "
           f"achieved_rate={achieved:.3f} target={target:.2f} "
           f"destined_success={destined:.3f} stalls={s3['stalls']} "
+          f"hit_rate destined={dest_rate:.3f} other={other_rate:.3f} "
           f"wall={s3['wall_seconds']:.2f}s virtual={s3['virtual_seconds']:.0f}s")
     ok &= _check(f"soak3 achieved within 0.12 of {target:.2f}",
                  abs(achieved - target) <= 0.12)
+    # The bias must be a sharper winner, not a sabotaged loser: the non-destined
+    # side keeps landing its shots at a normal bot's rate.
+    ok &= _check("soak3 the non-destined side still lands its shots",
+                 other_rate >= 0.15)
 
     # -- determinism: same seed twice, same numbers -------------------------
     a = play(12, 4242, lambda i, ms: BotConfig(seed=ms))
