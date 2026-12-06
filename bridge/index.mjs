@@ -706,10 +706,18 @@ export function createBridge(config = {}) {
     store.putName(id, name);
   }
 
-  /** Store the follow badge; 0/unknown is not stored (unknown is not "no"). */  function noteFollow(ev) {
+  /** Store the follow badge; 0/unknown is not stored (unknown is not "no"). */
+  function noteFollow(ev) {
     if (!ev.userId || !(ev.followRole >= 1)) return;
     store.setMeta(`follow:${ev.userId}`, String(ev.followRole));
-    events.emit('follow', { userId: ev.userId, followRole: ev.followRole });
+    // A follow seats and pays one turn, exactly like the first 1-coin gift
+    // (PLAN 5.2 as the owner states it; the ledger keeps it once per viewer).
+    const res = ledger.applyFollow(ev.userId);
+    if (res.seated) {
+      log(`follow: ${ev.displayName ?? ev.userId} seated team ${res.team}, +${res.added} turn(s)`);
+      ensureTurn(res.team);
+    }
+    events.emit('follow', { userId: ev.userId, followRole: ev.followRole, seat: res });
   }
 
   /**

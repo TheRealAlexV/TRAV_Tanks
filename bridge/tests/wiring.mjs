@@ -313,6 +313,7 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
     });
 
     await t.test('4. followRole on the envelope reaches the roster as the follower badge', async () => {
+      const aliceBefore = bridge.ledger.balance('alice');
       chat('alice', 'nice', { follow_role: 2 });
       const payload = await waitFor(
         () => ctx.overlays.filter((o) => o.viewers?.some((v) => v.id === 'alice' && v.follower)).pop(),
@@ -321,6 +322,16 @@ test('M5b: the live event path reaches every planned effect', async (t) => {
       const alice = payload.viewers.find((v) => v.id === 'alice');
       assert.equal(alice.follower, true);
       assert.equal(bridge.store.getMeta('follow:alice'), '2');
+      assert.equal(bridge.ledger.balance('alice'), aliceBefore, 'a seated viewer who follows is not re-paid');
+
+      // The owner's seating rule: a follow seats a new viewer and pays one turn.
+      chat('newcomer', 'hi', { follow_role: 1 });
+      await waitFor(() => bridge.ledger.get('newcomer')?.team, { label: 'follow seats the newcomer' });
+      assert.equal(bridge.ledger.balance('newcomer'), 1, 'a follow seat pays exactly one turn');
+      // A replayed follow frame (TikBox re-sends on reconnect) pays nothing more.
+      chat('newcomer', 'hi again', { follow_role: 1 });
+      await sleep(200);
+      assert.equal(bridge.ledger.balance('newcomer'), 1, 'a replayed follow pays nothing');
     });
 
     await t.test('5. chat grammar is accepted only from the controller', async () => {

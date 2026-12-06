@@ -282,6 +282,58 @@ export class Ledger {
   }
 
   /**
+   * Seat a viewer who follows (or Heart Mes) — the non-gift seat triggers.
+   *
+   * The owner's rule: a follow is a seat, exactly like the first 1-coin gift,
+   * and seating always grants one turn (``SEAT_TURNS``). A viewer who is
+   * already seated keeps their team and gains no extra turn, exactly as a
+   * 1-coin gift to a seated viewer pays nothing. Once per viewer for the life
+   * of the ledger: the ``seat:follow:<id>`` meta flag survives a bridge restart,
+   * so a replayed follow frame (TikBox re-sends on reconnect) never pays twice.
+   */
+  applyFollow(userId, now = Date.now()) {
+    const id = String(userId);
+    const flag = `seat:follow:${id}`;
+    if (this.store.getMeta(flag)) {
+      const row = this.get(id);
+      return {
+        status: 'duplicate', user_id: id, team: row.team ?? null,
+        seated: false, added: 0, coins: Number(row.coins ?? 0), turnsLost: 0,
+      };
+    }
+    this.store.setMeta(flag, String(now));
+
+    const before = this.get(id);
+    let seated = false;
+    if (before.seated_at == null || !before.team) {
+      this.seats.join(id, now);
+      seated = true;
+    }
+
+    // Seating is what pays the seat turn, exactly as the first 1-coin gift does:
+    // an already-seated viewer follows, the badge is recorded, no turn is paid.
+    const row = this.get(id);
+    if (!seated) {
+      return {
+        status: 'credited', user_id: id, team: row.team ?? null,
+        seated: false, added: 0, coins: Number(row.coins ?? 0), turnsLost: 0,
+      };
+    }
+    const wanted = Number(row.coins ?? 0) + SEAT_TURNS;
+    const coins = clampCap(wanted, this.cap);
+    const turnsLost = Math.max(0, wanted - coins);
+    if (turnsLost > 0) {
+      this.log(`follow_capped user=${id} turns_lost=${turnsLost}`);
+    }
+    this.store.putBalance(id, { ...row, coins });
+
+    return {
+      status: 'credited', user_id: id, team: this.get(id).team ?? null,
+      seated, added: coins - Number(row.coins ?? 0), coins, turnsLost,
+    };
+  }
+
+  /**
    * Spend one credit. Returns false at zero and never goes negative.
    * Fire and timeout both call this; there is no free turn.
    */

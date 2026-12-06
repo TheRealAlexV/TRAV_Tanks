@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from m2_panel import WSClient              # noqa: E402  (stdlib WS client, reused)
 from tanktok.arena import Arena            # noqa: E402
+from tanktok import operator as opauth     # noqa: E402
 from tanks.scenes.rounds import RoundResultScene  # noqa: E402
 from tanktok.wsserver import Server        # noqa: E402
 
@@ -264,6 +265,29 @@ def check(name: str, condition, detail: str = "") -> None:
         raise AssertionError(f"{name} failed{(': ' + detail) if detail else ''}")
     CHECKS.append(name)
     print(f"  PASS  {name}")
+
+
+# -- 0. chat grammar: the same fire token set as bridge/grammar.mjs ----------
+def test_grammar():
+    print("\n0. chat grammar: fire in any capitalisation, no lookalikes")
+    accept = [
+        "fire", "Fire", "FIRE", "fire!", "FIRE!!!", "fire.", "Fire?",
+        "fire,", "  fire  ", "\tFIRE!\n", "f", "F", "a:78 p:90 Fire.",
+    ]
+    for text in accept:
+        parsed = opauth.parse_grammar(text)
+        if text.strip().lower().startswith(("a:",)):
+            check(f"{text!r} still parses as a shot",
+                  parsed.get("fire") is True and parsed.get("aim") == 78 and
+                  parsed.get("power") == 90, repr(parsed))
+        else:
+            check(f"{text!r} fires", parsed.get("fire") is True, repr(parsed))
+    for text in ["fireball", "fireman", "ceasefire", "misfire", "fireball!",
+                 "buffet", "fired"]:
+        check(f"{text!r} does not fire", "fire" not in opauth.parse_grammar(text),
+              repr(opauth.parse_grammar(text)))
+    check("aim/power alone never fire",
+          "fire" not in opauth.parse_grammar("a:78 p:90"))
 
 
 # -- 1. no token: nothing is an operator ------------------------------------
@@ -740,6 +764,7 @@ def main() -> int:
     print("M9 operator: roles, ledger relay, log hygiene")
     harnesses: list[Harness] = []
     try:
+        test_grammar()
         test_no_token_loopback()
         # Keep a handle on the tokenised harnesses for the log check by re-running
         # them through a recorder: simpler is to assert inside each and again here.

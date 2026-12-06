@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { open } from '../store.mjs';
 import { Ledger } from '../credits.mjs';
 import { Seats } from '../seats.mjs';
-import { CAP, HEART_ME_GIFT_ID } from '../config.mjs';
+import { CAP, HEART_ME_GIFT_ID, HEART_ME_TURNS, SEAT_TURNS } from '../config.mjs';
 
 const ROOT = '/tmp/opencode/tanktok-tests';
 mkdirSync(ROOT, { recursive: true });
@@ -78,6 +78,46 @@ test('3. Heart Me gives +2 and cannot exceed the cap', () => {
   store2.close();
   db.cleanup();
 });
+
+test('3b. all three seat triggers seat and pay exactly one seat turn', () => {
+  const db = freshDb();
+  const store = open(db.path);
+  const ledger = new Ledger(store);
+
+  // Trigger 1: any gift worth 1 coin or more (this is Rose, 1 coin, id 5655).
+  const byGift = ledger.applyGift({ id: 's1', user_id: 'seat-gift', gift_id: 5655, coins: 1 });
+  assert.equal(byGift.seated, true, 'a 1-coin gift seats');
+  assert.equal(ledger.get('seat-gift').team !== null, true, 'the 1-coin gifter has a team');
+  assert.equal(ledger.balance('seat-gift'), SEAT_TURNS, 'seating by gift grants exactly 1 turn');
+
+  // Trigger 2: a follow.
+  const byFollow = ledger.applyFollow('seat-follow');
+  assert.equal(byFollow.seated, true, 'a follow seats');
+  assert.equal(ledger.get('seat-follow').team !== null, true, 'the follower has a team');
+  assert.equal(ledger.balance('seat-follow'), SEAT_TURNS, 'seating by follow grants exactly 1 turn');
+  // TikBox re-sends follow frames on reconnect: never a second turn.
+  assert.equal(ledger.applyFollow('seat-follow').status, 'duplicate');
+  assert.equal(ledger.balance('seat-follow'), SEAT_TURNS, 'a replayed follow pays nothing');
+
+  // Trigger 3: Heart Me (its own +2 rides on top of the 1 seat turn, PLAN 5.2).
+  const byHeart = ledger.applyGift({ id: 's2', user_id: 'seat-heart', gift_id: HEART_ME_GIFT_ID, coins: 1 });
+  assert.equal(byHeart.seated, true, 'a Heart Me seats');
+  assert.equal(ledger.get('seat-heart').team !== null, true, 'the Heart Me gifter has a team');
+  assert.equal(ledger.balance('seat-heart'), SEAT_TURNS + HEART_ME_TURNS,
+    'seat grants 1 turn; Heart Me adds its own 2');
+
+  // An already-seated viewer who follows is not re-seated and is not paid again,
+  // exactly like a 1-coin gift to a seated viewer.
+  const before = ledger.balance('seat-gift');
+  const seatedFollow = ledger.applyFollow('seat-gift');
+  assert.equal(seatedFollow.seated, false);
+  assert.equal(ledger.balance('seat-gift'), before);
+
+  console.log(`   seat turns: gift=${SEAT_TURNS} follow=${SEAT_TURNS} heart=${SEAT_TURNS}+${HEART_ME_TURNS}`);
+  store.close();
+  db.cleanup();
+});
+
 
 test('4. spending at zero returns false and never goes negative', () => {
   const db = freshDb();

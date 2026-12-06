@@ -114,6 +114,18 @@ test('1. grammar: tokens, spacing, clamps and garbage', () => {
   assert.deepEqual(parse('p:80 a:78'), { aim: 78, power: 80 });
   assert.deepEqual(parse('FIRE'), { fire: true });
 
+  // Owner's rule: any capitalisation, any trailing punctuation, any whitespace,
+  // and the short form `f` all fire.
+  for (const text of ['fire', 'Fire', 'FIRE', 'fire!', 'FIRE!!!', 'fire.', 'Fire?', 'fire,', '  fire  ', '\tFIRE!\n', 'f', 'F']) {
+    assert.deepEqual(parse(text), { fire: true }, `${JSON.stringify(text)} must fire`);
+  }
+  // Lookalikes keep their ordinary meaning: never a fire.
+  for (const text of ['fireball', 'fireman', 'ceasefire', 'misfire', 'fireball!', 'buffet', 'fired']) {
+    assert.deepEqual(parse(text), {}, `${JSON.stringify(text)} must not fire`);
+  }
+  // The keyword still combines with a shot.
+  assert.deepEqual(parse('a:78 p:80 Fire.'), { aim: 78, power: 80, fire: true });
+
   // clamps, never rejections
   assert.deepEqual(parse('a:1'), { aim: 2 });
   assert.deepEqual(parse('a:200'), { aim: 178 });

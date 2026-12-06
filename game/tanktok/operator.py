@@ -117,8 +117,12 @@ def parse_grammar(text) -> dict:
     tokens = re.sub(r"\s*:\s*", ":", text.lower()).strip().split()
     out: dict = {}
     for raw in tokens:
-        token = raw.rstrip("!")
-        if token == "fire":
+        # Fire in any capitalisation (the line is lowercased above), with any
+        # run of trailing punctuation, plus the short form ``f``. Only the
+        # trailing run is stripped, so ``fireball``, ``ceasefire`` and
+        # ``misfire`` never fire. Mirrors ``bridge/grammar.mjs`` exactly.
+        token = raw.rstrip("!?.,;")
+        if token in ("fire", "f"):
             out["fire"] = True
             continue
         found = _SET.match(token)
