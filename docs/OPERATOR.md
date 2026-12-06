@@ -89,11 +89,12 @@ Chat is the turn command line:
 |---|---|
 | `a:<deg>` | sets aim, clamped to 2–178° |
 | `p:<power>` | sets power, clamped to 10–100 |
-| `fire` | fires in any capitalisation with any trailing `!`, `?`, `.`, `,` or `;` |
+| `fire` | fires in any capitalisation with an optional run of `!` (bangs only) |
 
-`Fire?` and `FIRE!!!` both fire. A bare `f` does not fire. Neither does
-`fireball`, `ceasefire` or `misfire`; only the trailing punctuation run is
-stripped. Firing requires that viewer's live turn.
+`Fire`, `FIRE!!!` and `Fire !` all fire. `fire?`, `fire.`, `fire,` and `fire;`
+do not: only trailing bangs are stripped, never other punctuation. A bare `f`
+does not fire. Neither does `fireball`, `ceasefire` or `misfire`. Firing
+requires that viewer's live turn.
 
 Gifts have fixed jobs:
 

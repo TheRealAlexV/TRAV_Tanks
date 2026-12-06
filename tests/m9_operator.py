@@ -269,10 +269,10 @@ def check(name: str, condition, detail: str = "") -> None:
 
 # -- 0. chat grammar: the same fire token set as bridge/grammar.mjs ----------
 def test_grammar():
-    print("\n0. chat grammar: fire in any capitalisation, no lookalikes")
+    print("\n0. chat grammar: fire in any capitalisation, bangs only, no lookalikes")
     accept = [
-        "fire", "Fire", "FIRE", "fire!", "FIRE!!!", "fire.", "Fire?",
-        "fire,", "  fire  ", "\tFIRE!\n", "a:78 p:90 Fire.",
+        "fire", "Fire", "FIRE", "fire!", "FIRE!!!", "Fire !", "Fire   !!!",
+        "  fire  ", "\tFIRE!\n", "a:78 p:90 Fire !",
     ]
     for text in accept:
         parsed = opauth.parse_grammar(text)
@@ -282,7 +282,9 @@ def test_grammar():
                   parsed.get("power") == 90, repr(parsed))
         else:
             check(f"{text!r} fires", parsed.get("fire") is True, repr(parsed))
-    for text in ["fireball", "fireman", "ceasefire", "misfire", "fireball!",
+    for text in ["fire?", "fire.", "fire,", "fire;", "fire…", "fire!?",
+                 "fire?!", "fire!x", "Fire?", "fire, ",
+                 "fireball", "fireman", "ceasefire", "misfire", "fireball!",
                  "buffet", "fired", "f", "F"]:
         check(f"{text!r} does not fire", "fire" not in opauth.parse_grammar(text),
               repr(opauth.parse_grammar(text)))

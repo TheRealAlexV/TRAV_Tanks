@@ -109,14 +109,20 @@ test('1. grammar: tokens, spacing, clamps and garbage', () => {
   assert.deepEqual(parse('a:78 p:80 fire!'), { aim: 78, power: 80, fire: true });
   assert.deepEqual(parse('3'), { shell: 3 });
 
-  // case, spacing, order, optional '!'
+  // case, spacing, order, optional bangs
   assert.deepEqual(parse('  A : 78   P : 80  FIRE! '), { aim: 78, power: 80, fire: true });
   assert.deepEqual(parse('p:80 a:78'), { aim: 78, power: 80 });
   assert.deepEqual(parse('FIRE'), { fire: true });
 
-  // Owner's rule: any capitalisation, any trailing punctuation, any whitespace.
-  for (const text of ['fire', 'Fire', 'FIRE', 'fire!', 'FIRE!!!', 'fire.', 'Fire?', 'fire,', '  fire  ', '\tFIRE!\n']) {
+  // Owner's rule: any capitalisation, optional spaces before a bang-only run.
+  for (const text of ['fire', 'Fire', 'FIRE', 'fire!', 'FIRE!!!', 'Fire !',
+    'Fire   !!!', '  fire  ', '\tFIRE!\n']) {
     assert.deepEqual(parse(text), { fire: true }, `${JSON.stringify(text)} must fire`);
+  }
+  // Nothing but bangs may follow. Every other trailing mark makes it a word.
+  for (const text of ['fire?', 'fire.', 'fire,', 'fire;', 'fire…', 'fire!?',
+    'fire?!', 'fire!x', 'Fire?', 'fire, ']) {
+    assert.deepEqual(parse(text), {}, `${JSON.stringify(text)} must not fire`);
   }
   // Lookalikes keep their ordinary meaning: never a fire. A bare `f` is a word,
   // not a shot: an alias here fired shots nobody asked for.
@@ -124,7 +130,7 @@ test('1. grammar: tokens, spacing, clamps and garbage', () => {
     assert.deepEqual(parse(text), {}, `${JSON.stringify(text)} must not fire`);
   }
   // The keyword still combines with a shot.
-  assert.deepEqual(parse('a:78 p:80 Fire.'), { aim: 78, power: 80, fire: true });
+  assert.deepEqual(parse('a:78 p:80 Fire !'), { aim: 78, power: 80, fire: true });
 
   // clamps, never rejections
   assert.deepEqual(parse('a:1'), { aim: 2 });

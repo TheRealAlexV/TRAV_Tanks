@@ -114,14 +114,23 @@ def parse_grammar(text) -> dict:
     """Parse one chat line: ``a:78 p:90 fire!`` -> ``{"aim":78,"power":90,"fire":True}``."""
     if not isinstance(text, str):
         return {}
-    tokens = re.sub(r"\s*:\s*", ":", text.lower()).strip().split()
+    parts = re.sub(r"\s*:\s*", ":", text.lower()).strip().split()
+    # A run of bangs separated from its word by spaces belongs to that word:
+    # ``Fire !`` is ``Fire!``. Nothing else is glued on.
+    tokens: list = []
+    for part in parts:
+        if re.fullmatch(r"!+", part) and tokens:
+            tokens[-1] += part
+        else:
+            tokens.append(part)
     out: dict = {}
     for raw in tokens:
-        # Fire in any capitalisation (the line is lowercased above), with any
-        # run of trailing punctuation. Only the trailing run is stripped, so
-        # ``fireball``, ``ceasefire`` and ``misfire`` never fire. Mirrors
-        # ``bridge/grammar.mjs`` exactly; a bare ``f`` is an ordinary word.
-        token = raw.rstrip("!?.,;")
+        # Fire in any capitalisation (the line is lowercased above), with an
+        # optional run of trailing bangs only. Only trailing bangs are
+        # stripped, so ``fireball``, ``ceasefire`` and ``misfire`` never fire,
+        # and ``fire?``, ``fire.``, ``fire,``, ``fire;`` are ordinary words.
+        # Mirrors ``bridge/grammar.mjs`` exactly; a bare ``f`` is a word.
+        token = raw.rstrip("!")
         if token == "fire":
             out["fire"] = True
             continue

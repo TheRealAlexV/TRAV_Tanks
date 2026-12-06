@@ -32,20 +32,29 @@ export function parse(text) {
   if (typeof text !== 'string') return {};
 
   // Any spacing around ':' and between tokens; case does not matter.
-  const tokens = text
+  const parts = text
     .toLowerCase()
     .replace(/\s*:\s*/g, ':')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
 
+  // A run of bangs separated from its word by spaces belongs to that word:
+  // `Fire !` is `Fire!`. Nothing else is glued on.
+  const tokens = [];
+  for (const part of parts) {
+    if (/^!+$/.test(part) && tokens.length) tokens[tokens.length - 1] += part;
+    else tokens.push(part);
+  }
+
   const out = {};
   for (const raw of tokens) {
-    // Fire in any capitalisation, with any run of trailing punctuation
-    // (`fire`, `FIRE!!!`, `Fire.`). Only the trailing run is stripped, so
-    // `fireball`, `fireman`, `ceasefire` and `misfire` never fire; a bare `f`
-    // is an ordinary word. Mirrors ``game/tanktok/operator.py``.
-    const token = raw.replace(/[!?.,;]+$/, '');
+    // Fire in any capitalisation, with an optional run of bangs only
+    // (`fire`, `FIRE!!!`, `Fire !`). Only trailing bangs are stripped, so
+    // `fireball`, `fireman`, `ceasefire` and `misfire` never fire, and
+    // `fire?`, `fire.`, `fire,`, `fire;` are ordinary words. A bare `f` is an
+    // ordinary word. Mirrors ``game/tanktok/operator.py``.
+    const token = raw.replace(/!+$/, '');
     if (token === 'fire') {
       out.fire = true;
       continue;
