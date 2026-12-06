@@ -606,6 +606,7 @@
       credentials: "same-origin",
       cache: "no-store"
     }).then(function (r) {
+      if (r.status === 403) { throw { code: 403 }; }
       if (!r.ok) { throw new Error(String(r.status)); }
       return r.json();
     }).then(function (data) {
@@ -623,11 +624,15 @@
         : (list.length === 1 ? "1 session offered by the server"
                              : list.length + " sessions offered by the server");
       $("gate").hidden = list.length > 0;
-    }).catch(function () {
+    }).catch(function (err) {
       tickets = {};
       showPicker();
       renderSessions([]);
-      $("picker-hint").textContent = "could not reach the server's session list";
+      // 403 is a decision, not a network blip: say why, and keep the manual
+      // token paths visible instead of pretending no session exists.
+      $("picker-hint").textContent = err && err.code === 403
+        ? "the operator page needs a signed-in session · ?op= still works"
+        : "could not reach the server's session list";
       $("gate").hidden = false;
     });
   }

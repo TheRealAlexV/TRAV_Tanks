@@ -47,6 +47,7 @@ No third-party packages.  Exit 0 on success.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import sys
@@ -740,12 +741,133 @@ def run_seat_harness() -> int:
     return h.port
 
 
+def run_listing_harness() -> int:
+    """The console session listing is behind the proxy's auth header."""
+    harness = Harness(token=TOKEN, bridge_token=BRIDGE_TOKEN)
+    port = harness.port
+
+    def http_get(path: str, headers: dict | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path, headers=headers or {})
+            response = conn.getresponse()
+            return response.status, response.read().decode("utf-8", "replace")
+        finally:
+            conn.close()
+
+    def claim(session_id: str, ticket: str) -> dict:
+        client = WSClient("127.0.0.1", port, "/game")
+        try:
+            client.send_json({"t": "auth", "session": session_id, "ticket": ticket})
+            return recv_json(client, timeout=5.0)
+        finally:
+            client.sock.close()
+
+    try:
+        # 1. the header oauth2-proxy sets after login -> a usable ticket.
+        status, body = http_get(
+            "/control?format=json",
+            {"X-Auth-Request-Email": "operator@example.invalid"})
+        listing = json.loads(body) if status == 200 else {}
+        sessions = listing.get("sessions") or []
+        check("the listing answers with the proxy auth header",
+              status == 200 and len(sessions) == 1, f"status {status} body {body!r}")
+        check("the listing carries names and ids, never the token",
+              sessions and "token" not in body.lower(), body[:200])
+        reply = claim(sessions[0]["id"], sessions[0]["ticket"]) if sessions else {}
+        check("the minted ticket authenticates as operator",
+              reply.get("ok") is True and reply.get("operator") is True, repr(reply))
+
+        # 2. no header -> 403, and nothing was minted.
+        before = len(harness.server._tickets)
+        status, body = http_get("/control?format=json")
+        payload = json.loads(body) if body else {}
+        check("the listing without the proxy auth header is refused",
+              status == 403, f"status {status} body {body!r}")
+        check("the refusal is auth-required and says a session is needed",
+              payload.get("reason") == "auth-required"
+              and "signed-in" in (payload.get("message") or ""), body)
+        check("a refused listing mints no ticket",
+              len(harness.server._tickets) == before,
+              f"{before} -> {len(harness.server._tickets)}")
+
+        # 3. no fallback: not X-Forwarded-*, not the user header alone, not a
+        #    query parameter, not an Origin.  A forged client header cannot be
+        #    told apart here, so the doc requirement carries it (checked next).
+        fallbacks = [
+            ("X-Forwarded-Email is not accepted",
+             {"X-Forwarded-Email": "operator@example.invalid"}, "/control?format=json"),
+            ("X-Auth-Request-User alone is not accepted",
+             {"X-Auth-Request-User": "operator"}, "/control?format=json"),
+            ("a query parameter is not accepted", {},
+             "/control?format=json&email=operator%40example.invalid"),
+            ("an Origin, an empty header, and loopback are not accepted",
+             {"X-Auth-Request-Email": "   ", "Origin": f"http://127.0.0.1:{port}"},
+             "/control?format=json"),
+        ]
+        for name, headers, path in fallbacks:
+            status, _body = http_get(path, headers)
+            check(name, status == 403, f"status {status}")
+        check("no refused variant minted a ticket",
+              len(harness.server._tickets) == before,
+              f"{before} -> {len(harness.server._tickets)}")
+
+        doc = (ROOT / "docs" / "CONTROL-API.md").read_text()
+        source = (ROOT / "game" / "tanktok" / "wsserver.py").read_text().lower()
+        check("the doc requires stripping inbound X-Auth-Request-* at the vhost",
+              "strip any inbound `x-auth-request-*`" in doc.lower(),
+              "docs/CONTROL-API.md lost the strip requirement")
+        check("the doc says the token paths need no header",
+              "with no header" in doc and "?op=<token>" in doc, "")
+        start = source.index("def _sessions_http")
+        listing_src = source[start:source.index("\n    def ", start + 10)]
+        listing_code = "\n".join(line for line in listing_src.splitlines()
+                                 if not line.strip().startswith("#"))
+        check("the decision reads only X-Auth-Request-Email and no fallback",
+              listing_code.count('headers.get(b"x-auth-request-email"') == 1
+              and "x-forwarded" not in listing_code
+              and "x-auth-request-user" not in listing_code
+              and "_query" not in listing_code,
+              "a header or fallback read was added to _sessions_http")
+
+        # The token paths stay independent of the gate, with no header.
+        before = len(harness.server._tickets)
+        client = harness.client("/game")
+        try:
+            client.send_json({"t": "auth", "token": TOKEN})
+            reply = recv_json(client)
+        finally:
+            client.sock.close()
+        check("the token frame still authenticates with no proxy header",
+              reply.get("ok") is True and reply.get("operator") is True, repr(reply))
+        check("a token auth mints no ticket",
+              len(harness.server._tickets) == before)
+
+        op = harness.client("/game?op=" + TOKEN)
+        try:
+            op.send_json({"t": "pause"})
+            reply = recv_json(op)
+            op.send_json({"t": "resume"})
+            recv_json(op)
+        finally:
+            op.sock.close()
+        check("the ?op= upgrade still authenticates with no proxy header",
+              reply.get("ok") is True and reply.get("paused") is True, repr(reply))
+        status, _body = http_get("/control?format=json")
+        check("a token auth does not open the listing to the next request",
+              status == 403, f"status {status}")
+        return port
+    finally:
+        harness.stop()
+
+
 def main() -> int:
     started = time.monotonic()
     ports: list[int] = []
     try:
         ports.append(run_control_harness())
         run_runtime_harness()
+        ports.append(run_listing_harness())
         ports.append(run_seat_harness())
         for port in ports:
             check(f"port {port} is closed after cleanup",

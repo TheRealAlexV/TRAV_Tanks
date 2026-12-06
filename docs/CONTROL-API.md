@@ -17,7 +17,7 @@ WebSocket upgrade (`wsserver.py:8-15`):
 |---|---|
 | `GET /`, `/index.html`, `/game` | the field; `/game` is the WebSocket upgrade (`?portrait=1` or `?portrait=0` pins this client's render mode) |
 | `GET /control` | operator console |
-| `GET /control?format=json` (or `Accept: application/json`) | console session listing: names and opaque ids, each with a single-use ticket; never a token |
+| `GET /control?format=json` (or `Accept: application/json`) | console session listing: names and opaque ids, each with a single-use ticket; **requires the proxy auth header**; never a token |
 | `GET /renderer.js` | canvas renderer |
 | `GET /m/hud.html`, `/m/players.html`, `/m/notice.html`, `/m/shells.html`, `/m/rules.html` | portrait panes |
 
@@ -37,8 +37,9 @@ an `auth` text frame:
 - Operator auth may also travel as `?op=<token>` on the upgrade URL
   (`wsserver.py:17-21,153-159`).
 - The console picker claims a session with a ticket instead of a token. The
-  listing is served only on `/control` (the route the deployment puts behind
-  OAuth); each ticket is single use, expires after 90 s, and is bound to the
+  listing is served only on `/control`, and a ticket is minted only when the
+  request proves a signed-in session through the proxy auth header (see
+  below). Each ticket is single use, expires after 90 s, and is bound to the
   process's one opaque session id. The operator token never reaches the page.
 - Operator reply: `{"ok":true,"operator":true}` or `{"ok":false,"operator":false}`;
   the ticket path adds `"session":{"id","name"}`. Only names and ids are ever
@@ -47,6 +48,37 @@ an `auth` text frame:
   (`wsserver.py:1291-1301`).
 - The bridge token is only checked for `role:"bridge"`; presenting it without
   that role does nothing.
+
+### Session listing gate
+
+`GET /control?format=json` mints a ticket only when the request carries a
+non-empty `X-Auth-Request-Email` header, the header `oauth2-proxy` sets after a
+successful login. With no header the server returns
+`403 {"ok":false,"reason":"auth-required"}` and stores no ticket. It never
+falls back to the peer address, to `Origin` being present or absent, to any
+`X-Forwarded-*` header, or to a query parameter for this decision.
+
+The vhost **must strip any inbound `X-Auth-Request-*` header before adding its
+own**, otherwise a client can forge it. With oauth2-proxy this is the normal
+`proxy_set_header` replacement:
+
+```nginx
+proxy_set_header X-Auth-Request-Email "";
+proxy_set_header X-Auth-Request-User  "";
+auth_request /oauth2/auth;
+auth_request_set $auth_email $upstream_http_x_auth_request_email;
+auth_request_set $auth_user  $upstream_http_x_auth_request_user;
+proxy_set_header X-Auth-Request-Email $auth_email;
+proxy_set_header X-Auth-Request-User  $auth_user;
+```
+
+`proxy_set_header` replaces a client-supplied header instead of appending to
+it. The application cannot tell a proxy-set header from a forged one, so this
+stripping is the vhost's job, not a check the app can perform.
+
+The token paths are independent of this gate and keep working with no header
+and no browser session: `?op=<token>` on the upgrade and
+`{"t":"auth","token":"<operator token>"}` both authenticate automation.
 
 Token sources, first hit wins (`game/tanktok/operator.py:9-14,32-37`):
 

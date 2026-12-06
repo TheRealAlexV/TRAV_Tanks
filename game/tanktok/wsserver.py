@@ -16,9 +16,12 @@ Routes:
 
 Operator auth: a socket is an operator when it presents the configured token,
 either as ``?op=<token>`` on the upgrade or as ``{"t":"auth","token":...}`` as
-its first frame.  Peer address is irrelevant, because behind nginx every peer is
-the gateway.  With no token configured no socket is an operator at all: the
-server is closed, not open, and local development passes ``--operator-token``.
+its first frame.  The console may instead claim a single-use ticket, minted
+only when ``GET /control?format=json`` arrives with the reverse proxy's
+non-empty ``X-Auth-Request-Email`` header.  Peer address is irrelevant, because
+behind nginx every peer is the gateway.  With no token configured no socket is
+an operator at all: the server is closed, not open, and local development
+passes ``--operator-token``.
 
 Roles: every socket starts as ``viewer`` (read-only).  ``aim``/``power``/``fire``/
 ``unseat`` are accepted from ``operator`` and from the ``bridge`` socket, which
@@ -258,6 +261,7 @@ class Server:
         # stable for the process lifetime; the token itself never leaves here.
         self.session_id = "op-" + secrets.token_urlsafe(9)
         self._tickets: dict[str, tuple[float, str]] = {}
+        self._listing_refused_at = 0.0
         self.paused = False
         self.takeover: int | None = None   # tank index the operator drives directly
         self.takeover_owner: Client | None = None  # operator socket that set it
@@ -1116,6 +1120,23 @@ class Server:
         if not self._origin_ok(headers):
             self._http(client, 403, b'{"ok":false,"reason":"cross-origin"}',
                        "application/json; charset=utf-8")
+            return
+        # Minting a ticket is auth, so it needs proof from the reverse proxy.
+        # Cookie-gate the page in nginx and have oauth2-proxy set this header;
+        # the app never trusts a peer address, an Origin, X-Forwarded-* or a
+        # query parameter for this decision.  No header, no ticket.
+        if not headers.get(b"x-auth-request-email", b"").strip():
+            now = time.monotonic()
+            if now - self._listing_refused_at >= REFUSE_LOG_INTERVAL:
+                self._listing_refused_at = now
+                self.log("session listing refused: the request carries no "
+                         "X-Auth-Request-Email; no ticket minted")
+            body = json.dumps({
+                "ok": False,
+                "reason": "auth-required",
+                "message": "the operator page requires a signed-in session",
+            }).encode("utf-8")
+            self._http(client, 403, body, "application/json; charset=utf-8")
             return
         now = time.monotonic()
         sessions = []
