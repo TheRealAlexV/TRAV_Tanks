@@ -225,7 +225,15 @@ What the numbers settled, each measured after the fix:
 nginx on `web01` terminates TLS for `tanktok.therealalexv.com` and proxies to
 `<CT>:8090`. The bridge dials TikBox and the game socket. Secrets live in
 `/etc/tanktok/game.env` and `/etc/tanktok/bridge.env`; see
-`deploy/install.sh`.
+`deploy/install.sh`. To read the operator token on the CT:
+
+```sh
+sudo sed -n 's/^TANKTOK_OPERATOR_TOKEN=//p' /etc/tanktok/game.env
+```
+
+`deploy/install.sh` does not take backups. Back up `/opt/tanktok/data/tanktok.db`
+and `/etc/tanktok/` yourself (UTC-stamped, e.g. under `/root/tanktok-backups/`)
+before running it; that step is on the operator, not the installer.
 
 ## Known gaps
 

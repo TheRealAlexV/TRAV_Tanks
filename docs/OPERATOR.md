@@ -16,9 +16,18 @@ After sign-in the page lists the available session. There is one, because one
 game process serves one match. Click it to connect.
 
 `?op=<token>` still works for scripts. The token is `TANKTOK_OPERATOR_TOKEN` in
-`/etc/tanktok/game.env` (mode `0640`, `root:tanktok`); an older
-`/etc/tanktok/operator.token` is read when that variable is absent. It is never
-displayed, never stays in the URL after load, and never reaches storage or logs.
+`/etc/tanktok/game.env` (mode `0640`, `root:tanktok`). `tanktok-game.service`
+loads that file with `EnvironmentFile=`, so the running process reads the env
+var; the older `/etc/tanktok/operator.token` (also `0640`, `root:tanktok`) is
+only a fallback when the variable is absent. On CT 147 both files exist today
+with the same value. Read the token on the CT as root with:
+
+```sh
+sudo sed -n 's/^TANKTOK_OPERATOR_TOKEN=//p' /etc/tanktok/game.env
+```
+
+It is never displayed by the service, never stays in the URL after load, and
+never reaches storage or logs.
 
 Direct access to `10.100.0.44:8090` from the INFRA VLAN is not anonymous: the
 session listing needs `X-Auth-Request-Email`, and driving needs the token.
