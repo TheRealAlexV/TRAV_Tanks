@@ -166,8 +166,21 @@ def test_console_auth_without_url_token() -> None:
     ws_urls = re.findall(r'new WebSocket\(([^)]*)\)', page)
     check("console never builds a ?op= websocket URL",
           ws_urls and all("op=" not in u for u in ws_urls), repr(ws_urls))
-    check("console still sends first-frame auth",
-          't: "auth", token: token' in page)
+    # Two first-frame auth paths: the legacy token and the single-use ticket
+    # the session picker claims. Both must exist; neither may travel by URL.
+    check("console sends first-frame auth with token",
+          re.search(r't:\s*"auth"\s*,\s*token:\s*cred\.token', page) is not None,
+          "no { t: 'auth', token: cred.token } frame")
+    check("console sends first-frame auth with session+ticket",
+          re.search(r't:\s*"auth"\s*,\s*session:\s*cred\.session\s*,\s*'
+                    r'ticket:\s*cred\.ticket', page) is not None,
+          "no { t: 'auth', session, ticket } frame")
+    check("no credential assigned into location.href/search",
+          re.search(r'location\.(?:href|search)\s*=', page) is None,
+          "page assigns location.href or location.search")
+    check("no credential written to web storage",
+          re.search(r'(?:local|session)Storage\.setItem', page) is None,
+          "page calls localStorage/sessionStorage.setItem")
 
     h = Harness(token=TOKEN)
     try:
