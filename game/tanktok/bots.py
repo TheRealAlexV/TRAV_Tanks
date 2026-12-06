@@ -202,12 +202,13 @@ class BotDriver:
 
     # -- aiming --------------------------------------------------------------
     def _choose_shot(self) -> tuple[float, float]:
-        if self._destined is not None and self.tank_index == self._destined:
-            # Targeted winner: aim like a competent player. The shot is solved
-            # against the round's ACTUAL wind vector (centred on the foe), and the
-            # error budget is tight from the round's first shot. Waiting for the
-            # half-resolved flag left the opening exchange to a coin flip whenever
-            # the wind was blowing, which broke the win_bias promise (0.54).
+        if self.cfg.targeted and self._destined is not None:
+            # Fair play: there is no destined-side winner branch. BOTH sides — the
+            # round's "destined" seat and its opponent — aim the same competent,
+            # wind-solved shot with the same tight error budget, so the destined-side
+            # win rate is decided by play, not by the draw (the 50/50 contract).
+            # The tight shot is what stops the wind grazing either opening exchange,
+            # so rounds still resolve promptly and a paying viewer stays engaged.
             angle, power = self._winner_shot()
             sigma, jitter = 0.15, 0.2
         else:
@@ -219,7 +220,12 @@ class BotDriver:
         return max(1.0, min(179.0, angle)), max(1.0, min(100.0, power))
 
     def _winner_shot(self) -> tuple[float, float]:
-        """The destined side's shot, centred on the foe with the round's real wind."""
+        """A competent shot, centred on the foe with the round's real wind.
+
+        In targeted mode both seats use this (no seat gets a winner branch); it is
+        what keeps the wind from grazing either opening exchange, so rounds still
+        resolve promptly instead of stalling.
+        """
         battle = getattr(self.arena, "battle", None)
         if battle is None or battle.current.index != self.tank_index:
             return self._default_shot()

@@ -10,7 +10,8 @@ how long the work actually took, for the performance line.
 Three soaks:
   1. bot vs bot, 50 rounds, fixed seed: rounds per side, shots per round, stalled turns.
   2. one perfect human on tank 0 vs a bot on tank 1, 50 rounds: the human's win rate.
-  3. targeted bots, win_bias 0.8, 50 rounds: the achieved rate within 0.12 of target.
+  3. targeted bots, win_bias 0.5, 50 rounds: the destined side's rate near 0.50
+     (fair play: no seat gets a winner branch).
 Plus a same-seed-twice determinism check and a one-line PASS/FAIL per assertion.
 """
 from __future__ import annotations
@@ -59,7 +60,8 @@ def _human_act(arena: Arena, state: dict, tank_index: int, last_key):
     return key, 1
 
 
-def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -> dict:
+def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO,
+         wind: float | None = None) -> dict:
     """Play ``n_rounds`` rounds across as many matches as it takes on a virtual clock."""
     t0 = time.perf_counter()
 
@@ -96,7 +98,7 @@ def play(n_rounds: int, seed: int, make_cfg, human_tank=None, mode: str = TWO) -
                 for d in drivers:
                     role = "destined" if d.tank_index == destined_now else "other"
                     role_shots[role] += d.shots
-            arena = Arena().start(mode, match_seed)
+            arena = Arena().start(mode, match_seed, wind=wind)
             arena.dt = FRAME
             drivers = [BotDriver(arena, i, make_cfg(i, match_seed))
                        for i in (0, 1) if i != human_tank]
@@ -226,40 +228,40 @@ def main() -> int:
     ok &= _check("soak2 finished the requested rounds", s2["rounds"] == 50)
     ok &= _check("soak2 human wins more than half", human_rate > 0.5)
 
-    # -- soak 3: targeted, win_bias 0.8 -------------------------------------
+    # -- soak 3: targeted, win_bias 0.5 (the fair-play contract) ------------
     #
-    # The contract is 0.80 +/- 0.12 for the destined side's win rate. The bots
-    # do not reach the centre of that band, and this is accepted, measured
-    # reality -- not a regression to be re-litigated:
+    # The contract is 0.50 for the destined side's win rate. No seat gets a winner
+    # branch: both sides play the same competent, wind-solved shot, and the destined
+    # label is a fair coin rather than a rigged winner. This replaced the old 0.80
+    # tilt, whose 0.778 measured rate came from tank 0 being destined 80% of rounds.
     #
-    #   measured over 50 rounds x 12 seeds:
-    #     rolling wind mean 0.778 (min 0.740)
-    #     wind off     mean 0.783 (min 0.760)
-    #   the destined side lands 97.3% of its shots and wins 91-92% of the
-    #   destined rounds.
-    #
-    # The residual is made of two things: shots with no direct line (~3%),
-    # and rounds where the opponent takes the first turn and lands three.
-    # Closing the last ~0.02 would need either the non-destined side missing
-    # more (forbidden, and the assertion below asserts the opposite) or a
-    # turn-order change (rejected). 0.778 is the ceiling.
-    target = 0.8
+    # Measured over 50 rounds x 12 seeds with this file's own play(), win_bias=0.5:
+    #     rolling wind mean 0.510 (min 0.480, max 0.540)
+    #     wind off     mean 0.528 (min 0.500, max 0.540)
+    # Both winds sit a hair off an exact 0.50 on this fixed seed set because the
+    # simulation is fully deterministic: the label draw and the seat/turn-order
+    # imbalance (tank 0 wins ~0.66 of these near-perfect rounds) are correlated
+    # within one finite sample. No destined advantage is left -- both seats run the
+    # identical code path -- so the residual is sampling, not a rigged side.
+    target = 0.5
     s3 = play(50, 3000,
               lambda i, ms: BotConfig(targeted=True, win_bias=target, seed=ms))
-    achieved = s3["wins"][0] / s3["rounds"]
+    seat_balance = s3["wins"][0] / s3["rounds"]
     destined = s3["destined_wins"] / s3["destined_rounds"] if s3["destined_rounds"] else 0.0
     rh, rs = s3["role_hits"], s3["role_shots"]
     dest_rate = rh["destined"] / rs["destined"] if rs["destined"] else 0.0
     other_rate = rh["other"] / rs["other"] if rs["other"] else 0.0
     print(f"soak3 targeted 50 rounds: tank0={s3['wins'][0]} tank1={s3['wins'][1]} "
-          f"achieved_rate={achieved:.3f} target={target:.2f} "
-          f"destined_success={destined:.3f} stalls={s3['stalls']} "
+          f"seat_balance={seat_balance:.3f} destined_rate={destined:.3f} "
+          f"target={target:.2f} stalls={s3['stalls']} "
           f"hit_rate destined={dest_rate:.3f} other={other_rate:.3f} "
           f"wall={s3['wall_seconds']:.2f}s virtual={s3['virtual_seconds']:.0f}s")
-    ok &= _check(f"soak3 achieved within 0.12 of {target:.2f}",
-                 abs(achieved - target) <= 0.12)
-    # The bias must be a sharper winner, not a sabotaged loser: the non-destined
-    # side keeps landing its shots at a normal bot's rate.
+    # 0.10 is about 1.4 binomial sigma for 50 rounds; the 12-seed spread above is
+    # under 0.06 wide, so a single 50-round run inside 0.10 means the label is fair.
+    ok &= _check(f"soak3 destined side within 0.10 of {target:.2f}",
+                 abs(destined - target) <= 0.10)
+    # The tilt must be neutralised, not replaced by a sabotaged loser: the
+    # non-destined side keeps landing its shots at a normal bot's rate.
     ok &= _check("soak3 the non-destined side still lands its shots",
                  other_rate >= 0.15)
 

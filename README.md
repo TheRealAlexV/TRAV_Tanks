@@ -241,11 +241,14 @@ nginx on `web01` terminates TLS for `tanktok.therealalexv.com` and proxies to
   `store.mjs`). The game merely mirrors `viewers[]`/`coins` into state
   (`wsserver.py:778-796`). Restarting the game does not touch the ledger;
   restarting the bridge keeps SQLite balances but drops the live turn clock.
-- **Bots win 0.778, not the 0.80 they are asked for.** The contract is
-  `0.80 ± 0.12` for the destined side's win rate (`tests/m1b_bots.py`, soak 3).
-  Measured over 50 rounds × 12 seeds the mean is **0.778** under rolling wind
-  (min 0.740) and **0.783** wind off (min 0.760): the destined side lands
-  97.3% of its shots and wins 91–92% of destined rounds. The residual is
-  no-direct-line shots (~3%) plus rounds where the opponent takes the first
-  turn and lands three. Closing it needs the opponent to miss more or a
-  turn-order change, both rejected, so 0.778 is the ceiling, not a regression.
+- **Bots win ~0.50 on the destined side, per the fair-play contract.** The
+  contract is now `0.50` for the destined side's win rate (`tests/m1b_bots.py`,
+  soak 3); the old 0.80 tilt was overruled and the winner branch removed. Both
+  seats now play the same competent, wind-solved shot. Measured over 50 rounds ×
+  12 seeds the destined side wins **0.510** under rolling wind (min 0.480, max
+  0.540) and **0.528** wind off (min 0.500, max 0.540). No destined advantage is
+  left — both seats run the identical code path — so the last ~0.02 is sampling
+  on a fully deterministic seed set, where the label draw and the ~0.66
+  turn-order edge to tank 0 correlate within one finite sample. It is not a
+  rigged side, and it is not closed by sabotaging the non-destined side (the
+  test asserts its hit rate stays normal).
