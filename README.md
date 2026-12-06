@@ -55,7 +55,8 @@ The game server is the only inbound surface: it serves the pages and the
 `/game` WebSocket on one port (`wsserver.py:8-15`). The bridge dials out to
 TikBox and to the game; it listens on nothing. HTTP static routes are listed at
 `wsserver.py:83-96`; the control surface is specified in
-[`docs/CONTROL-API.md`](docs/CONTROL-API.md).
+[`docs/CONTROL-API.md`](docs/CONTROL-API.md). Running the stream is covered by
+the [`docs/OPERATOR.md`](docs/OPERATOR.md) operator manual.
 
 ## Run it locally
 
