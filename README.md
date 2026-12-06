@@ -241,3 +241,11 @@ nginx on `web01` terminates TLS for `tanktok.therealalexv.com` and proxies to
   `store.mjs`). The game merely mirrors `viewers[]`/`coins` into state
   (`wsserver.py:778-796`). Restarting the game does not touch the ledger;
   restarting the bridge keeps SQLite balances but drops the live turn clock.
+- **Bots win 0.778, not the 0.80 they are asked for.** The contract is
+  `0.80 ± 0.12` for the destined side's win rate (`tests/m1b_bots.py`, soak 3).
+  Measured over 50 rounds × 12 seeds the mean is **0.778** under rolling wind
+  (min 0.740) and **0.783** wind off (min 0.760): the destined side lands
+  97.3% of its shots and wins 91–92% of destined rounds. The residual is
+  no-direct-line shots (~3%) plus rounds where the opponent takes the first
+  turn and lands three. Closing it needs the opponent to miss more or a
+  turn-order change, both rejected, so 0.778 is the ceiling, not a regression.
