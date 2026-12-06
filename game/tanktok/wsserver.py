@@ -43,6 +43,7 @@ import hashlib
 import json
 import os
 import random
+import secrets
 import selectors
 import socket
 import struct
@@ -116,6 +117,13 @@ ROLE_OPERATOR = "operator"
 # Ledger commands travel over the socket to the bridge, which owns the ledger.
 CONTROL_COMMANDS = frozenset({"seat", "kick", "credits", "reset", "ffa"})
 CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
+# Session picker: the console lists what the server has (names and opaque ids,
+# never a secret) and claims one with a short-lived single-use ticket.  The
+# ticket is minted only on the /control route, the same route the console page
+# is served from and the one the deployment puts behind OAuth.  A ticket never
+# reaches the token: claiming one promotes the socket, it does not disclose.
+TICKET_TTL = 90.0              # seconds from mint to claim
+MAX_TICKETS = 64               # live tickets; older ones are pruned on mint
 
 # Operator commands change the game.  Authorisation is by token (see
 # ``operator.py``), never by peer address: through the nginx proxy every peer is
@@ -173,6 +181,19 @@ def _query_flag(query: str, name: str) -> bool | None:
         value = unquote(value).strip().lower()
         return value not in ("0", "false", "no", "off")
     return None
+
+
+def _wants_json(headers: dict, query: str) -> bool:
+    """Does this HTTP request ask for the session listing, not the page?
+
+    The console fetches ``/control?format=json`` with ``Accept:
+    application/json``; either signal is enough, so ``curl -H 'Accept:
+    application/json'`` works too.  The route stays ``/control`` so it sits in
+    the same nginx location, behind the same OAuth gate as the page.
+    """
+    if b"application/json" in headers.get(b"accept", b"").lower():
+        return True
+    return _query_flag(query, "format") is True
 
 
 def _frame(opcode: int, payload: bytes) -> bytes:
@@ -233,6 +254,10 @@ class Server:
         # Belt and braces: whatever a caller logs, neither token reaches it.
         self.log = (lambda text, _out=log: _out(opauth.scrub(
             opauth.scrub(str(text), self.token), self.bridge_token)))
+        # One live match per process, so one session.  Its id is opaque and
+        # stable for the process lifetime; the token itself never leaves here.
+        self.session_id = "op-" + secrets.token_urlsafe(9)
+        self._tickets: dict[str, tuple[float, str]] = {}
         self.paused = False
         self.takeover: int | None = None   # tank index the operator drives directly
         self.takeover_owner: Client | None = None  # operator socket that set it
@@ -1046,6 +1071,61 @@ class Server:
             self.log(f"client {client.addr[0]}:{client.addr[1]} "
                      f"(role={client.role}) dropped: {why}")
 
+    def _session_name(self) -> str:
+        """A name an operator recognises, built from non-secret fields only."""
+        return f"tanktok · {self.mode} match · port {self.port}"
+
+    def _sessions(self) -> list[dict]:
+        """The sessions this server can offer: names and opaque ids, no secrets.
+
+        One process holds one live match, so this is honestly zero (no operator
+        token configured, nothing to choose) or one.  It never invents entries.
+        """
+        if not self.token:
+            return []
+        return [{"id": self.session_id, "name": self._session_name()}]
+
+    def _prune_tickets(self, now: float) -> None:
+        for ticket, (expires, _sid) in list(self._tickets.items()):
+            if now > expires:
+                del self._tickets[ticket]
+
+    def _mint_ticket(self, now: float) -> str | None:
+        if not self.token:
+            return None
+        self._prune_tickets(now)
+        while len(self._tickets) >= MAX_TICKETS:
+            del self._tickets[next(iter(self._tickets))]
+        ticket = secrets.token_urlsafe(24)
+        self._tickets[ticket] = (now + TICKET_TTL, self.session_id)
+        return ticket
+
+    def _claim_ticket(self, presented, now: float) -> str | None:
+        """Spend a ticket once; return its session id, or ``None``."""
+        if not isinstance(presented, str) or not presented:
+            return None
+        entry = self._tickets.pop(presented, None)   # single use, even if stale
+        if entry is None or not self.token:
+            return None
+        expires, session_id = entry
+        if now > expires or session_id != self.session_id:
+            return None
+        return session_id
+
+    def _sessions_http(self, client: Client, headers: dict) -> None:
+        if not self._origin_ok(headers):
+            self._http(client, 403, b'{"ok":false,"reason":"cross-origin"}',
+                       "application/json; charset=utf-8")
+            return
+        now = time.monotonic()
+        sessions = []
+        for session in self._sessions():
+            entry = dict(session)
+            entry["ticket"] = self._mint_ticket(now)
+            sessions.append(entry)
+        body = json.dumps({"ok": True, "sessions": sessions}).encode("utf-8")
+        self._http(client, 200, body, "application/json; charset=utf-8")
+
     # -- HTTP + handshake -------------------------------------------------
     def _authorise(self, client: Client, presented) -> bool:
         """Token decides, and only the token.
@@ -1121,6 +1201,10 @@ class Server:
             # State goes out on connect, not only on the next change: an OBS
             # source opened mid-stream must paint live overlay data at once.
             self._push_state(self.clock)
+            return
+
+        if method == "GET" and path == "/control" and _wants_json(headers, query):
+            self._sessions_http(client, headers)
             return
 
         if method != "GET":
@@ -1346,6 +1430,25 @@ class Server:
             else:
                 self._refuse(client, "bridge token refused")
             self._reply(client, {"ok": ok, "role": client.role})
+            return
+
+        # Session picker path: an opaque single-use ticket, never the token.
+        # The ticket is minted on /control (the OAuth-gated route) moments
+        # before, so possession means "this browser loaded the console".
+        if "ticket" in command:
+            session_id = self._claim_ticket(command.get("ticket"), time.monotonic())
+            wanted = command.get("session")
+            ok = session_id is not None and wanted in (None, session_id)
+            if ok:
+                self._set_role(client, ROLE_OPERATOR)
+                self.log(f"client {client.addr[0]}:{client.addr[1]} authenticated "
+                         f"with a session ticket ({self._session_name()})")
+            else:
+                self._refuse(client, "session ticket refused")
+            reply = {"ok": ok, "operator": client.operator}
+            if ok:
+                reply["session"] = {"id": session_id, "name": self._session_name()}
+            self._reply(client, reply)
             return
 
         # Operator path: the token is the only credential.

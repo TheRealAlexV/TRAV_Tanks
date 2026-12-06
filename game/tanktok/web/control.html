@@ -32,6 +32,27 @@
   .alert code { color: var(--text); background: var(--ground-deep); padding: 0 4px; }
   .alert button { margin-left: auto; }
 
+  /* ---- session picker: the first thing to act on ------------------------- *
+     The page is behind OAuth, so it may offer the credentials the server is
+     willing to name.  A button carries only an opaque id; the one-time ticket
+     it exchanges stays in memory and is never rendered. */
+  #picker { border: 1px solid var(--edge); background: var(--ground); padding: 6px 7px; }
+  #picker .ghead { margin-bottom: 6px; }
+  #picker-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .sess {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+    min-width: 190px; padding: 6px 9px; text-align: left;
+    background: var(--ground-deep); border: 1px solid var(--edge);
+    text-transform: none; letter-spacing: 0;
+  }
+  .sess .sess-name { font-size: 12px; color: var(--text); }
+  .sess .sess-sub { font-size: 9px; color: var(--faint); letter-spacing: .04em; }
+  .sess:hover { border-color: var(--a-mid); }
+  .sess:hover .sess-sub { color: var(--a-pale); }
+  .sess[aria-current="true"] { border-color: var(--a-mid); }
+  .sess[aria-current="true"] .sess-name { color: var(--a); }
+  #picker-refresh { font-size: 9px; color: var(--faint); }
+
   /* ---- 1. match state: the numbers read from a second monitor ------------ */
   .live { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 6px; }
   .live .cell {
@@ -199,12 +220,21 @@
     <button type="button" id="alert-close">dismiss</button>
   </div>
 
+  <section id="picker" hidden aria-labelledby="h-picker">
+    <div class="ghead">
+      <span class="eyebrow" id="h-picker">session</span>
+      <span class="hint" id="picker-hint" role="status" aria-live="polite">looking for an operator session…</span>
+      <button type="button" id="picker-refresh">refresh</button>
+    </div>
+    <div id="picker-list" role="group" aria-label="available operator sessions"></div>
+  </section>
+
   <div id="gate" hidden>
     <form class="row" id="gate-form">
       <label for="token">operator token</label>
       <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste token" aria-describedby="gate-hint">
       <button type="submit">connect</button>
-      <span class="hint" id="gate-hint">from the URL <code>?op=</code>, or type it once.</span>
+      <span class="hint" id="gate-hint">the <code>?op=</code> URL path still works.</span>
     </form>
   </div>
 
@@ -501,11 +531,120 @@
   function clearAlert() { $("alert").hidden = true; }
   $("alert-close").addEventListener("click", clearAlert);
 
-  // ---- token: read from the URL, then wiped from the address bar -----------
+  /* ------------------------------------------------------- session picker --
+     The server is the only place the operator token exists.  This page asks
+     /control (the OAuth-gated route) which sessions it may name, keeps each
+     one-time ticket in memory, and sends one over the already-open socket.
+     No secret is ever written into the page, the URL or storage. */
+  function authenticate() {
+    if (!ws || ws.readyState !== WebSocket.OPEN || !cred) { return; }
+    if (cred.ticket) {
+      cred.sent = true;
+      ws.send(JSON.stringify({ t: "auth", session: cred.session, ticket: cred.ticket }));
+    } else if (cred.token) {
+      ws.send(JSON.stringify({ t: "auth", token: cred.token }));
+    }
+  }
+
+  function showPicker(hint) {
+    $("picker").hidden = !!(cred && cred.token);
+    if (hint) { $("picker-hint").textContent = hint; }
+  }
+
+  function renderSessions(list) {
+    var box = $("picker-list");
+    box.textContent = "";
+    list.forEach(function (s) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "sess";
+      b.setAttribute("data-session", s.id);
+      var name = document.createElement("span");
+      name.className = "sess-name";
+      name.textContent = s.name || "operator session";
+      var sub = document.createElement("span");
+      sub.className = "sess-sub";
+      sub.textContent = "click to connect";
+      b.appendChild(name);
+      b.appendChild(sub);
+      b.addEventListener("click", function () { chooseSession(s.id, name.textContent); });
+      box.appendChild(b);
+    });
+    markActive();
+  }
+
+  function markActive() {
+    var buttons = document.querySelectorAll("#picker-list .sess");
+    for (var i = 0; i < buttons.length; i++) {
+      var on = state.role === "operator" && !!activeSession &&
+        buttons[i].getAttribute("data-session") === activeSession.id;
+      buttons[i].setAttribute("aria-current", on ? "true" : "false");
+      var sub = buttons[i].querySelector(".sess-sub");
+      if (sub) { sub.textContent = on ? "connected" : "click to connect"; }
+    }
+  }
+
+  function chooseSession(id, name) {
+    var ticket = tickets[id];
+    if (!ticket) {
+      raise("session", "that session is no longer offered");
+      loadSessions();
+      return;
+    }
+    delete tickets[id];           // single use: never keep a second copy
+    cred = { ticket: ticket, session: id };
+    activeSession = { id: id, name: name };
+    // CONNECTING: onopen will send it.  OPEN: send now.  Nothing else to do.
+    if (ws && ws.readyState === WebSocket.OPEN) { authenticate(); }
+    else if (!ws) { retry = 0; connect(); }
+  }
+
+  function loadSessions() {
+    if (cred && cred.token) { $("picker").hidden = true; return; }
+    fetch("/control?format=json", {
+      headers: { Accept: "application/json" },
+      credentials: "same-origin",
+      cache: "no-store"
+    }).then(function (r) {
+      if (!r.ok) { throw new Error(String(r.status)); }
+      return r.json();
+    }).then(function (data) {
+      var list = data && Array.isArray(data.sessions) ? data.sessions : [];
+      tickets = {};
+      list.forEach(function (s) {
+        if (s && typeof s.id === "string" && typeof s.ticket === "string") {
+          tickets[s.id] = s.ticket;
+        }
+      });
+      showPicker();
+      renderSessions(list);
+      $("picker-hint").textContent = list.length === 0
+        ? "the server offers no operator session"
+        : (list.length === 1 ? "1 session offered by the server"
+                             : list.length + " sessions offered by the server");
+      $("gate").hidden = list.length > 0;
+    }).catch(function () {
+      tickets = {};
+      showPicker();
+      renderSessions([]);
+      $("picker-hint").textContent = "could not reach the server's session list";
+      $("gate").hidden = false;
+    });
+  }
+
+  $("picker-refresh").addEventListener("click", loadSessions);
+
+  // ---- credential: a ?op= token for automation, or a session ticket --------
+  // The token comes only from the operator's own URL and is wiped immediately.
+  // A ticket is minted by the server on the /control route, lives in this
+  // closure for one claim, and never enters the DOM, the URL or storage.
   var token = new URLSearchParams(location.search).get("op") || "";
   if (token) {
     try { history.replaceState(null, "", location.pathname); } catch (e) { /* file:// */ }
   }
+  var cred = token ? { token: token } : null;
+  var tickets = {};        // opaque session id -> one-time ticket, memory only
+  var activeSession = null; // {id, name}, display only
 
   var ws = null;
   var retry = 0;
@@ -526,7 +665,7 @@
       $("gate").hidden = true;
       $("disconnect").hidden = false;
       $("token").value = "";
-      ws.send(JSON.stringify({ t: "auth", token: token }));
+      authenticate();
       syncEnabled();
     };
     ws.onclose = function () {
@@ -537,8 +676,13 @@
       $("role").setAttribute("data-ok", "false");
       setConn("offline", false);
       $("disconnect").hidden = true;
-      if (!token) { $("gate").hidden = false; }
+      // A sent ticket is single use, so a dropped ticket session needs a fresh
+      // list.  An unsent one survives and onopen will send it after reconnect.
+      if (cred && cred.ticket && cred.sent) { cred = null; activeSession = null; }
+      if (!(cred && cred.token)) { loadSessions(); }
       syncEnabled();
+      // Keep a viewer socket alive: the strip stays live and a click only has
+      // to send one auth frame.
       retry = Math.min(retry + 1, 6);
       setTimeout(function () { if (!ws) { connect(); } }, 400 * retry);
     };
@@ -614,9 +758,14 @@
       $("role").textContent = state.role;
       $("role").setAttribute("data-ok", msg.operator ? "true" : "false");
       if (!msg.operator) {
-        raise("token", "refused by the server");
-        $("gate").hidden = false;
+        raise("session", msg.reason || "refused by the server");
+        cred = null;
+        activeSession = null;
+        loadSessions();
+      } else if (msg.session && msg.session.id) {
+        activeSession = { id: msg.session.id, name: msg.session.name || "" };
       }
+      markActive();
       playersSig = "";
       syncEnabled();
       renderPlayers();
@@ -1173,14 +1322,19 @@
     ev.preventDefault();
     var typed = ($("token").value || "").trim();
     if (!typed) { return; }
-    token = typed;               // never logged, never written back to the URL
+    cred = { token: typed };     // never logged, never written back to the URL
+    activeSession = null;
     $("token").value = "";
-    if (!ws) { connect(); } else { ws.send(JSON.stringify({ t: "auth", token: token })); }
+    $("picker").hidden = true;
+    if (!ws) { connect(); }
+    else if (ws.readyState === WebSocket.OPEN) { authenticate(); }
   });
 
   $("disconnect").addEventListener("click", function () {
-    token = "";
-    if (ws) { ws.close(); }
+    cred = null;
+    activeSession = null;
+    markActive();
+    if (ws) { ws.close(); } else { loadSessions(); }
   });
 
   /* Bridge freshness only changes with time, so the pill gets its own tick. */
@@ -1202,8 +1356,11 @@
 
   // Tab order follows the DOM, so every control is reached before the log.
   syncEnabled();
-  $("gate").hidden = !!token;
+  $("gate").hidden = true;
   connect();
+  // With ?op= the credential is already here; otherwise ask the server what it
+  // can offer and let one click claim it.  No auto-claim: promotion is a choice.
+  if (!(cred && cred.token)) { loadSessions(); }
 })();
 </script>
 </body>

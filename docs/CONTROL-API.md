@@ -17,6 +17,7 @@ WebSocket upgrade (`wsserver.py:8-15`):
 |---|---|
 | `GET /`, `/index.html`, `/game` | the field; `/game` is the WebSocket upgrade (`?portrait=1` or `?portrait=0` pins this client's render mode) |
 | `GET /control` | operator console |
+| `GET /control?format=json` (or `Accept: application/json`) | console session listing: names and opaque ids, each with a single-use ticket; never a token |
 | `GET /renderer.js` | canvas renderer |
 | `GET /m/hud.html`, `/m/players.html`, `/m/notice.html`, `/m/shells.html`, `/m/rules.html` | portrait panes |
 
@@ -30,12 +31,18 @@ an `auth` text frame:
 ```json
 {"t":"auth","role":"bridge","token":"<bridge token>"}
 {"t":"auth","token":"<operator token>"}
+{"t":"auth","session":"<opaque session id>","ticket":"<single-use session ticket>"}
 ```
 
 - Operator auth may also travel as `?op=<token>` on the upgrade URL
   (`wsserver.py:17-21,153-159`).
-- Operator reply: `{"ok":true,"operator":true}` or `{"ok":false,"operator":false}`
-  (`wsserver.py:1303-1307`).
+- The console picker claims a session with a ticket instead of a token. The
+  listing is served only on `/control` (the route the deployment puts behind
+  OAuth); each ticket is single use, expires after 90 s, and is bound to the
+  process's one opaque session id. The operator token never reaches the page.
+- Operator reply: `{"ok":true,"operator":true}` or `{"ok":false,"operator":false}`;
+  the ticket path adds `"session":{"id","name"}`. Only names and ids are ever
+  returned, never a secret.
 - Bridge reply: `{"ok":true,"role":"bridge"}` or `{"ok":false,"role":"viewer"}`
   (`wsserver.py:1291-1301`).
 - The bridge token is only checked for `role:"bridge"`; presenting it without
