@@ -41,14 +41,12 @@ export function parse(text) {
 
   const out = {};
   for (const raw of tokens) {
-    // Fire is the keyword in any capitalisation, with any run of trailing
-    // punctuation (`fire`, `FIRE!!!`, `Fire.`), plus the short form `f`. Only
-    // the trailing run is stripped, so `fireball`, `fireman`, `ceasefire` and
-    // `misfire` remain ordinary words and never fire. Spelling it once here
-    // keeps the bridge's answer the same as the game server's
-    // (``game/tanktok/operator.py``).
+    // Fire in any capitalisation, with any run of trailing punctuation
+    // (`fire`, `FIRE!!!`, `Fire.`). Only the trailing run is stripped, so
+    // `fireball`, `fireman`, `ceasefire` and `misfire` never fire; a bare `f`
+    // is an ordinary word. Mirrors ``game/tanktok/operator.py``.
     const token = raw.replace(/[!?.,;]+$/, '');
-    if (token === 'fire' || token === 'f') {
+    if (token === 'fire') {
       out.fire = true;
       continue;
     }

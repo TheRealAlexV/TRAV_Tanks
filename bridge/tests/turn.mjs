@@ -114,13 +114,13 @@ test('1. grammar: tokens, spacing, clamps and garbage', () => {
   assert.deepEqual(parse('p:80 a:78'), { aim: 78, power: 80 });
   assert.deepEqual(parse('FIRE'), { fire: true });
 
-  // Owner's rule: any capitalisation, any trailing punctuation, any whitespace,
-  // and the short form `f` all fire.
-  for (const text of ['fire', 'Fire', 'FIRE', 'fire!', 'FIRE!!!', 'fire.', 'Fire?', 'fire,', '  fire  ', '\tFIRE!\n', 'f', 'F']) {
+  // Owner's rule: any capitalisation, any trailing punctuation, any whitespace.
+  for (const text of ['fire', 'Fire', 'FIRE', 'fire!', 'FIRE!!!', 'fire.', 'Fire?', 'fire,', '  fire  ', '\tFIRE!\n']) {
     assert.deepEqual(parse(text), { fire: true }, `${JSON.stringify(text)} must fire`);
   }
-  // Lookalikes keep their ordinary meaning: never a fire.
-  for (const text of ['fireball', 'fireman', 'ceasefire', 'misfire', 'fireball!', 'buffet', 'fired']) {
+  // Lookalikes keep their ordinary meaning: never a fire. A bare `f` is a word,
+  // not a shot: an alias here fired shots nobody asked for.
+  for (const text of ['fireball', 'fireman', 'ceasefire', 'misfire', 'fireball!', 'buffet', 'fired', 'f', 'F']) {
     assert.deepEqual(parse(text), {}, `${JSON.stringify(text)} must not fire`);
   }
   // The keyword still combines with a shot.

@@ -272,7 +272,7 @@ def test_grammar():
     print("\n0. chat grammar: fire in any capitalisation, no lookalikes")
     accept = [
         "fire", "Fire", "FIRE", "fire!", "FIRE!!!", "fire.", "Fire?",
-        "fire,", "  fire  ", "\tFIRE!\n", "f", "F", "a:78 p:90 Fire.",
+        "fire,", "  fire  ", "\tFIRE!\n", "a:78 p:90 Fire.",
     ]
     for text in accept:
         parsed = opauth.parse_grammar(text)
@@ -283,7 +283,7 @@ def test_grammar():
         else:
             check(f"{text!r} fires", parsed.get("fire") is True, repr(parsed))
     for text in ["fireball", "fireman", "ceasefire", "misfire", "fireball!",
-                 "buffet", "fired"]:
+                 "buffet", "fired", "f", "F"]:
         check(f"{text!r} does not fire", "fire" not in opauth.parse_grammar(text),
               repr(opauth.parse_grammar(text)))
     check("aim/power alone never fire",
