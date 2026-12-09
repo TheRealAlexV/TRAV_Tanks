@@ -201,6 +201,21 @@
   #gate input { width: 220px; }
   .hint { color: var(--faint); font-size: 9px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* ---- rules editor: one editable line per rule the mRules pane draws ---- *
+     The row is index / text / up / down / delete.  The list is rebuilt only
+     when the working copy changes, so a 4 Hz frame never eats the cursor. */
+  .rules-list { display: flex; flex-direction: column; gap: 3px; margin: 4px 0; }
+  .rrow { display: flex; gap: 4px; align-items: center; }
+  .rrow .idx { flex: 0 0 auto; width: 1.6em; text-align: right; font-size: 9px; color: var(--faint); letter-spacing: .06em; }
+  .rrow input { flex: 1 1 auto; width: auto; }
+  .rrow input[data-over="true"] { border-color: var(--b-mid); color: var(--b-pale); }
+  .rrow button { padding: 2px 6px; }
+  #rules-dirty { color: var(--b-pale); border-color: var(--b-mid); }
+  #rules-alert {
+    border: 1px solid var(--b-mid); background: rgba(193, 106, 67, .14);
+    color: var(--b-pale); padding: 4px 6px; margin: 3px 0 0; font-size: 10px;
+  }
 </style>
 </head>
 <body data-link="down">
@@ -405,6 +420,24 @@
         </form>
         <p class="hint">Kick unseats and banks the coins. Credits change the ledger the bridge owns; the frame is the receipt.</p>
       </section>
+
+      <!-- 7. rules: the ordered list the mRules pane draws, owned here -->
+      <section class="group" id="rules-sec" aria-labelledby="h-rules" style="margin-top:6px">
+        <div class="ghead">
+          <span class="eyebrow" id="h-rules">rules</span>
+          <span class="hint" id="rules-count">0 / 50</span>
+          <span class="pill" id="rules-dirty" data-ok="false" hidden>unsaved</span>
+        </div>
+        <p class="hint" id="rules-note">These lines drive the <b>mRules</b> pane in order and survive a server restart. Up to 50 rules of 120 characters each.</p>
+        <p class="hint" id="rules-unsupported" hidden>server does not support rules yet</p>
+        <div id="rules-list" class="rules-list" role="list" aria-label="rules"></div>
+        <div class="row">
+          <button type="button" id="rules-add" data-control>add rule</button>
+          <button type="button" id="rules-save" data-control>save</button>
+          <span class="hint" id="rules-status" role="status"></span>
+        </div>
+        <p class="hint" id="rules-alert" role="alert" hidden></p>
+      </section>
     </div>
   </div>
 
@@ -491,10 +524,18 @@
     botsOn: null, botCfg: null, matchCfg: null, bots: [],
     tanks: [], viewers: [], turn: null, phase: "", round: null, wins: [0, 0], ffa: false,
     finished: false, mode: "", wind: null, target: null, aim: null, power: null,
-    deadline: null, bridgeSeen: false, bridgeNow: null, skew: null, lastServer: null
+    deadline: null, rulesSupported: null, bridgeSeen: false, bridgeNow: null, skew: null, lastServer: null
   };
   var dirtyBot = {};
   var dirtyMatch = {};
+  // Rules editor: the DOM list is the operator's working copy, the 0x03 frame
+  // and a successful save are the server's copy.  Dirty is a comparison, never
+  // a flag, so a rebuild cannot invent or lose an unsaved edit.
+  var editorRules = null;   // null until a frame actually carries a rules list
+  var serverRules = [];     // the last list the server published or accepted
+  var rulesSig = null;      // signature of the working copy last drawn
+  var RULES_MAX = 50;
+  var RULE_MAX_CHARS = 120;
 
   function stamp() {
     var d = new Date();
@@ -715,6 +756,14 @@
     var ok = canOperate();
     var all = document.querySelectorAll("[data-control]");
     for (var i = 0; i < all.length; i++) { all[i].disabled = !ok; }
+    // The rules editor has a second gate: a server that never sent a rules key
+    // cannot be given one, so its controls stay disabled and say so.
+    var rulesOk = ok && state.rulesSupported === true;
+    var rl = document.querySelectorAll("#rules-sec [data-control]");
+    for (var j = 0; j < rl.length; j++) { rl[j].disabled = !rulesOk; }
+    if (rulesOk && editorRules && editorRules.length >= RULES_MAX) {
+      $("rules-add").disabled = true;
+    }
   }
 
   function send(payload) {
@@ -757,6 +806,11 @@
     var msg;
     try { msg = JSON.parse(raw); } catch (e) { return; }
     if (!msg || typeof msg.ok !== "boolean") { return; }
+
+    // A rules reply is answered by the rules section alone: it is never a
+    // command refusal, so it must not land in the global alert or the pending
+    // command table.
+    if (msg.t === "rules") { handleRulesReply(msg); return; }
 
     if ("operator" in msg) {
       state.role = msg.operator ? "operator" : "viewer";
@@ -841,6 +895,7 @@
     }
     if (Array.isArray(s.bots)) { state.bots = s.bots; }
     if (s.layout && typeof s.layout === "object") { applyLayout(s.layout); }
+    syncRulesFromFrame(s);
 
     noteBridge(s);
     renderLive();
@@ -1260,6 +1315,194 @@
     var payload = { t: "seat", user: id };
     if (team !== "") { payload.team = Number(team); }
     send(payload);
+  });
+
+  /* --------------------------------------------------------------- rules ----- *
+     The operator edits a working copy.  Nothing leaves the page until Save, and
+     Save refuses locally on the server's own limits so a bad list is never sent
+     just to be bounced.  The section never rebuilds under the cursor. */
+  function rulesDirty() {
+    if (state.rulesSupported !== true || editorRules === null) { return false; }
+    if (editorRules.length !== serverRules.length) { return true; }
+    for (var i = 0; i < editorRules.length; i++) {
+      if (editorRules[i] !== serverRules[i]) { return true; }
+    }
+    return false;
+  }
+
+  function rulesProblem() {
+    if (editorRules && editorRules.length > RULES_MAX) {
+      return RULES_MAX + " rules maximum";
+    }
+    for (var i = 0; editorRules && i < editorRules.length; i++) {
+      var text = editorRules[i];
+      if (text.length === 0) { return "rule " + (i + 1) + " is empty"; }
+      if (text.length > RULE_MAX_CHARS) {
+        return "rule " + (i + 1) + " is " + text.length + " characters; limit is " + RULE_MAX_CHARS;
+      }
+    }
+    return "";
+  }
+
+  function rulesStatus(text) { $("rules-status").textContent = text || ""; }
+  function rulesRefuse(reason) {
+    var el = $("rules-alert");
+    el.textContent = "refused: " + reason;
+    el.hidden = false;
+    rulesStatus("");
+  }
+  function rulesClearAlert() {
+    var el = $("rules-alert");
+    el.hidden = true;
+    el.textContent = "";
+  }
+
+  function updateRulesMeta() {
+    var count = editorRules ? editorRules.length : 0;
+    $("rules-count").textContent = count + " / " + RULES_MAX;
+    $("rules-dirty").hidden = !rulesDirty();
+  }
+
+  function ruleButton(label, aria, fn) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("aria-label", aria);
+    b.setAttribute("data-control", "");
+    b.addEventListener("click", fn);
+    return b;
+  }
+
+  function focusRule(i) {
+    var inputs = $("rules-list").querySelectorAll("input");
+    if (inputs[i]) { inputs[i].focus(); }
+  }
+
+  function rulesRow(text, i) {
+    var row = document.createElement("div");
+    row.className = "rrow";
+    row.setAttribute("role", "listitem");
+
+    var idx = document.createElement("span");
+    idx.className = "idx";
+    idx.setAttribute("aria-hidden", "true");
+    idx.textContent = ("0" + (i + 1)).slice(-2);
+    row.appendChild(idx);
+
+    var inp = document.createElement("input");
+    inp.type = "text";
+    inp.value = text;
+    inp.setAttribute("data-control", "");
+    inp.setAttribute("aria-label", "rule " + (i + 1) + " of " + editorRules.length);
+    inp.addEventListener("input", function () {
+      editorRules[i] = inp.value;
+      if (inp.value.length > RULE_MAX_CHARS) { inp.setAttribute("data-over", "true"); }
+      else { inp.removeAttribute("data-over"); }
+      rulesStatus("");
+      updateRulesMeta();
+      var problem = rulesProblem();
+      if (problem) { rulesRefuse(problem); } else { rulesClearAlert(); }
+    });
+    row.appendChild(inp);
+
+    row.appendChild(ruleButton("↑", "move rule " + (i + 1) + " up", function () { moveRule(i, -1); }));
+    row.appendChild(ruleButton("↓", "move rule " + (i + 1) + " down", function () { moveRule(i, 1); }));
+    row.appendChild(ruleButton("✕", "delete rule " + (i + 1), function () { deleteRule(i); }));
+    return row;
+  }
+
+  function renderRules(force) {
+    var list = $("rules-list");
+    var supported = state.rulesSupported === true;
+    $("rules-unsupported").hidden = state.rulesSupported !== false;
+    updateRulesMeta();
+    if (!supported) {
+      if (list.firstChild) { list.textContent = ""; }
+      rulesSig = null;
+      syncEnabled();
+      return;
+    }
+    var sig = JSON.stringify(editorRules || []);
+    var ae = document.activeElement;
+    var typing = ae && ae.tagName === "INPUT" && list.contains(ae);
+    if (!force && (sig === rulesSig || typing)) { syncEnabled(); return; }
+    rulesSig = sig;
+    list.textContent = "";
+    (editorRules || []).forEach(function (text, i) {
+      list.appendChild(rulesRow(text, i));
+    });
+    syncEnabled();
+  }
+
+  function moveRule(i, dir) {
+    var j = i + dir;
+    if (!editorRules || j < 0 || j >= editorRules.length) { return; }
+    var tmp = editorRules[i];
+    editorRules[i] = editorRules[j];
+    editorRules[j] = tmp;
+    rulesClearAlert();
+    renderRules(true);
+    focusRule(j);
+  }
+
+  function deleteRule(i) {
+    if (!editorRules) { return; }
+    editorRules.splice(i, 1);
+    rulesClearAlert();
+    renderRules(true);
+    focusRule(Math.min(i, editorRules.length - 1));
+  }
+
+  // The 0x03 frame is the only source of the server list.  A frame that lacks
+  // the key is the honest "not supported" signal; a frame that has it may
+  // refresh the working copy only while the operator has nothing unsaved.
+  function syncRulesFromFrame(s) {
+    if (Array.isArray(s.rules)) {
+      var incoming = s.rules.filter(function (x) { return typeof x === "string"; });
+      state.rulesSupported = true;
+      serverRules = incoming;
+      if (editorRules === null || !rulesDirty()) {
+        editorRules = incoming.slice();
+        rulesSig = null;
+      }
+    } else if (state.rulesSupported === null || state.rulesSupported === undefined) {
+      state.rulesSupported = false;
+    }
+    renderRules(false);
+  }
+
+  function handleRulesReply(msg) {
+    settle("rules");
+    if (msg.ok) {
+      serverRules = editorRules ? editorRules.slice() : [];
+      rulesStatus("saved");
+      rulesClearAlert();
+      updateRulesMeta();
+    } else {
+      rulesStatus("");
+      rulesRefuse("server refused: " + (msg.reason || "rules"));
+    }
+    addLog("rules", msg);
+  }
+
+  $("rules-add").addEventListener("click", function () {
+    if (state.rulesSupported !== true) { return; }
+    if (editorRules.length >= RULES_MAX) { rulesRefuse(RULES_MAX + " rules maximum"); return; }
+    editorRules.push("");
+    rulesClearAlert();
+    renderRules(true);
+    focusRule(editorRules.length - 1);
+  });
+
+  $("rules-save").addEventListener("click", function () {
+    if (state.rulesSupported !== true) { return; }
+    var problem = rulesProblem();
+    if (problem) { rulesRefuse(problem); return; }
+    rulesClearAlert();
+    if (send({ t: "rules", list: editorRules.slice() })) {
+      rulesStatus("saving…");
+      markPending("rules", $("rules-save"));
+    }
   });
 
   /* ---------------------------------------------------------------- flow ----- */
