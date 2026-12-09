@@ -46,6 +46,20 @@
   padding: 0 .45em;
 }
 
+/* The line is one group, and the group is centred: rail and rule share one
+   shrink-to-fit box that sits on the pane's middle, so the two ends of the
+   type get the same air instead of the slack collecting in one gap. The box is
+   capped at the pane width, so a long name still gives up its tail in .nm
+   rather than pushing the clock out. The rule travels with the rail because it
+   is inside this box, which is what keeps the draining ink ending under the
+   clock; the rail keeps its own 1px of ground above the rule. */
+.line {
+  justify-self: center;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .rail {
   display: flex;
   align-items: baseline;
@@ -128,7 +142,6 @@
   display: inline-flex;
   align-items: baseline;
   gap: .35em;
-  margin-left: auto;
   min-width: 0;
   flex: 0 1 auto;
 }
@@ -167,28 +180,30 @@
 </head>
 <body data-pane="hud">
 <div class="pane">
-  <div class="rail">
-    <span class="rnd fig" id="rnd">R03</span>
-    <span class="sc" id="score">
-      <b class="ta" id="ta">A</b>
-      <em class="fig" id="sa">2</em>
-      <span class="dash" aria-hidden="true"></span>
-      <em class="fig" id="sb">1</em>
-      <b class="tb" id="tb">B</b>
-    </span>
-    <span class="stat" id="aimBox"><b class="unit">A</b><span class="val fig" id="aimv">--</span></span>
-    <span class="stat" id="pwBox"><b class="unit">P</b><span class="val fig" id="pwv">--</span></span>
-    <span class="who" id="who">
-      <span class="micro" id="ph">AIMING</span>
-      <span class="nm" id="nm">VESPER</span>
-    </span>
-    <span class="wind" id="wind">
-      <span class="micro">WIND</span>
-      <span class="wv fig" id="wv">&gt;&gt;2</span>
-    </span>
-    <span class="clk" id="clk"><span class="fig v" id="sec">24</span></span>
+  <div class="line">
+    <div class="rail">
+      <span class="rnd fig" id="rnd">R03</span>
+      <span class="sc" id="score">
+        <b class="ta" id="ta">A</b>
+        <em class="fig" id="sa">2</em>
+        <span class="dash" aria-hidden="true"></span>
+        <em class="fig" id="sb">1</em>
+        <b class="tb" id="tb">B</b>
+      </span>
+      <span class="stat" id="aimBox"><b class="unit">A</b><span class="val fig" id="aimv">--</span></span>
+      <span class="stat" id="pwBox"><b class="unit">P</b><span class="val fig" id="pwv">--</span></span>
+      <span class="who" id="who">
+        <span class="micro" id="ph">AIMING</span>
+        <span class="nm" id="nm">VESPER</span>
+      </span>
+      <span class="wind" id="wind">
+        <span class="micro">WIND</span>
+        <span class="wv fig" id="wv">&gt;&gt;2</span>
+      </span>
+      <span class="clk" id="clk"><span class="fig v" id="sec">24</span></span>
+    </div>
+    <div class="rule" id="clockRule"><i id="fill"></i></div>
   </div>
-  <div class="rule" id="clockRule"><i id="fill"></i></div>
 </div>
 <script src="/m/mstate.js"></script>
 <script>

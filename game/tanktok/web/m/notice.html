@@ -30,8 +30,14 @@
     padding: 0 .45em;
   }
 
+  /* The line is one group, centred in the box: the mark (when the line has a
+     team) and the sentence travel together, so the group's own middle sits on
+     the pane's middle. Centring never moves the truncation edge: .txt is the
+     only shrinkable item, so a sentence too long for the box still gives up its
+     tail at the content edge and ends in the ellipsis, exactly as before. */
   .line {
     display: flex;
+    justify-content: center;
     align-items: baseline;
     gap: .42em;
     min-width: 0;
