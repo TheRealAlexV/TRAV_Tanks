@@ -7,39 +7,79 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* RULES — one line, one rule at a time.
+/* RULES — a five-row window onto the rule list.
  *
- * Kicker + fact, seven seconds each, numbered 01..10 so a viewer who catches
- * "03 · YOUR TURN · 30 seconds" can ask for rule 03 in chat. The dwell is the
- * same 2px draining rule the HUD uses for the turn clock: time is the only
- * thing allowed a line.
+ * One line per rule, five lines visible, 26 px apart. The type is the same
+ * recipe the single-line ticker used: a zero-padded number, a hairline, an
+ * uppercase kicker and the fact in regular weight, all mono and on the warm
+ * ink. Five rules fit on the picture without a second, longer presentation, so
+ * the whole set is readable at a glance; more than five scrolls one row at a
+ * time.
  *
- * There is no second, longer presentation. A scrolling page was built and
- * dropped: it needed 300px of height to be readable, and two volumes of the
- * same text means two places to drift. One line, ten rules, seven seconds
- * each: the whole set cycles in 70 seconds.
+ * Native box: 634 x 140 = 5 rows of 26 (130) + 5 px air top and bottom. The
+ * OBS scene item carries this source scaled to 576 x 127 (0.9085). The page
+ * reads its own box, as the rest of the set does: the row height is
+ * (height - 10) / 5, which is exactly 26 px at 634 x 140 and 23.4 px at the
+ * 576 x 127 slot, so five whole rows fit either way with no clip.
  *
- * 720 box: 634 x 44 at (14, 712), the last line of the band, with the notice
- * over the field above it. --u is
- * 27, the fact is 27 regular (body copy, not a headline), the kicker is 20
- * bold and the rule number 20. Line 27 + padding 8 + the 2px dwell rule = 37
- * of the 44; the remaining 7 is air, so a regular-weight sentence never looks
- * crowded against the rule that times it. */
+ * Timing: each row holds 2.5 s, then slides to the next in 450 ms. A viewer
+ * who looks up mid-slide still gets five whole lines, never a smear: the list
+ * moves as discrete rows, not as a continuously crawling tape. At the end the
+ * track walks onto a clone of row 0, then snaps back invisibly (same pixels),
+ * so the wrap has no visible cut.
+ *
+ * prefers-reduced-motion: the row still changes every 2.5 s, but it jumps
+ * instead of sliding. OBS does not report the preference, so the stream keeps
+ * scrolling.
+ *
+ * ?empty=1 is the zero-pixel path (mstate.boot returns before any render).
+ * ?demo=1 paints a fixture list long enough to scroll. A state frame may carry
+ * `rules: string[]`; until the server ships it, the hardcoded list in
+ * rules-data.js is the fallback, and an explicit empty array renders one
+ * centred NO RULES SET line rather than a blank pane.
+ */
 .pane {
+  --u: clamp(20px, 3.47vw, 34px);   /* 22 px at 634 wide, 20 px at 576 */
+  --row-h: calc((100vh - 10px) / 5); /* 26 px at 140 tall, 23.4 at 127 */
+  --rows: 5;
   --pc: #ff526c;
-  --u: clamp(27px, 4.26vw, 46px);
+  padding-block: 5px;
 }
 
-.tk {
+.rows {
+  position: relative;
+  height: calc(var(--row-h) * var(--rows));
+  overflow: hidden;
+}
+
+/* The empty list is the one centred line: visible, never blank. */
+.rows.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.track { will-change: transform; }
+
+.row {
   display: flex;
   align-items: baseline;
   gap: .55em;
-  padding-top: .12em;
+  height: var(--row-h);
   white-space: nowrap;
   min-width: 0;
 }
-.tk .n { font-size: .74em; font-weight: 700; color: var(--ink-2); letter-spacing: .06em; }
-.tk .vbar {
+/* One line box of exactly the row height, shared by every part of the row, so
+   the baseline sits centred and the number, kicker and fact never drift. */
+.row > * { line-height: var(--row-h); }
+
+.row .n {
+  font-size: max(20px, .74em);
+  font-weight: 700;
+  color: var(--ink-2);
+  letter-spacing: .06em;
+}
+.row .vbar {
   align-self: center;
   flex: 0 0 auto;
   width: 1px;
@@ -47,105 +87,159 @@
   background: var(--ink-3);
   opacity: .55;
 }
-.tk .kick { flex: 0 0 auto; font-weight: 700; }
-.tk .fact {
+.row .kick { flex: 0 0 auto; font-weight: 700; }
+.row .fact {
   font-size: 1em;
   font-weight: 400;
-  line-height: 1;
+  line-height: var(--row-h);
   letter-spacing: -.014em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-/* The swap is a cross-fade of the words; the rule never fades, it restarts. */
-.tk.swap .fact, .tk.swap .kick, .tk.swap .n { opacity: 0; }
-.tk .fact, .tk .kick, .tk .n { transition: opacity .32s ease; }
-
-.rule { margin-top: .2em; }
-.rule > i { transition: width 7s linear; }
 </style>
 </head>
 <body data-pane="rules">
 <div class="pane">
-  <div class="tk" id="tk">
-    <span class="n fig" id="tn">03</span>
-    <span class="vbar"></span>
-    <span class="micro kick" id="tkick">YOUR TURN</span>
-    <span class="fact" id="tfact">30 seconds</span>
+  <div class="rows" id="rows" role="list" aria-label="rules">
+    <div class="track" id="track"></div>
   </div>
-  <div class="rule" id="dwell"><i id="dwellFill"></i></div>
 </div>
 <script src="/m/rules-data.js"></script>
 <script src="/m/mstate.js"></script>
 <script>
 (() => {
   const T = window.TankTok;
-  const RULES = window.TANKTOK_RULES || [];
-  const $ = (id) => document.getElementById(id);
-  const tk = $('tk'), tn = $('tn'), tkick = $('tkick'), tfact = $('tfact');
-  const fill = $('dwellFill');
+  const params = T.params;
 
-  const DWELL = 7000;                       /* one rule per seven seconds */
-  const items = RULES.map((r, i) => ({ ...r, n: T.pad2(i + 1) }));
+  const VISIBLE = 5;
+  const HOLD = 2500;             /* readable pause on each row */
+  const MOVE = 450;              /* one discrete slide, no crawl */
+  const CYCLE = HOLD + MOVE;
+  const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  /* Start on rule 03 (?r=3) unless the operator asks for another: "your turn,
-     30 seconds" is the line that answers the question chat asks most. */
-  let idx = Math.max(0, Math.min(items.length - 1,
-    (Number(T.params.get('r')) || 3) - 1));
-  let timer = 0;
-  let running = false;   /* state frames arrive every second; the cycle does not
-                            restart on them, or the dwell would jitter forever */
+  /* Fixture used by ?demo=1: eight rows, enough to scroll. Same words as the
+     hardcoded list, written in the server's string form. */
+  const FIXTURE = [
+    'JOIN · 1 coin seats you',
+    'BUY TURNS · 3 coins = 1 turn',
+    'YOUR TURN · 30 seconds',
+    'THE CLOCK · max 60s',
+    'MISS IT · the credit is spent',
+    'ROUNDS · 20 seconds later',
+    'GIFTS · what each one buys',
+    '1,000 LIKES · special round',
+  ];
 
-  function words(r) {
-    tn.textContent = r.n;
-    tkick.textContent = r.head;
-    tfact.textContent = r.fact;
+  const rowsEl = document.getElementById('rows');
+  const track = document.getElementById('track');
+
+  /* A rule is a display pair: an optional kicker and the fact. The frame
+     carries strings, so a string that already reads "KICKER · fact" is split
+     on the separator to keep the two-tone line; anything else is one fact. */
+  function toItem(v) {
+    if (typeof v === 'string') {
+      const m = v.match(/^(.+?)\s*[·—]\s*(.+)$/);
+      return m ? { kick: m[1], text: m[2] } : { kick: '', text: v };
+    }
+    if (v && typeof v === 'object') {
+      return { kick: String(v.head || v.kick || ''),
+               text: String(v.fact != null ? v.fact : (v.text != null ? v.text : '')) };
+    }
+    return { kick: '', text: String(v == null ? '' : v) };
   }
 
-  function restartDwell() {
-    /* Refill at full width with no transition, then drain: the two frames let
-       the browser commit the 100% width before the 7s drain is armed. */
-    fill.style.transition = 'none';
-    fill.style.width = '100%';
-    setTimeout(() => {
-      fill.style.transition = '';
-      fill.style.width = '0%';
-    }, 30);
+  function list(m) {
+    if (m && Array.isArray(m.rules)) return m.rules.map(toItem);
+    if (params.get('demo') === '1') return FIXTURE.map(toItem);
+    return (window.TANKTOK_RULES || []).map(toItem);
   }
 
-  function cycle() {
-    restartDwell();
-    tk.classList.add('swap');
-    setTimeout(() => { words(items[idx]); tk.classList.remove('swap'); }, 320);
-    timer = setTimeout(() => {
-      idx = (idx + 1) % items.length;
-      cycle();
-    }, DWELL);
+  function rowHTML(it, n) {
+    return '<div class="row" role="listitem">'
+      + '<span class="n fig">' + T.pad2(n) + '</span>'
+      + '<span class="vbar"></span>'
+      + (it.kick ? '<span class="kick micro">' + T.esc(it.kick) + '</span>' : '')
+      + '<span class="fact">' + T.esc(it.text) + '</span>'
+      + '</div>';
   }
+
+  let N = 0;
+  let t0 = 0;
+  let lastSig = null;
+  let built = false;
+  /* The row height is the pane's own: 26 px at 634x140, 23.4 at the 576x127
+     scene slot. Measure it rather than assume the native 26. */
+  let rowH = 26;
+  function measure() { rowH = rowsEl.clientHeight / VISIBLE; }
+  addEventListener('resize', () => { measure(); if (built && N > VISIBLE) t0 = performance.now(); });
+
+  function build(items) {
+    N = items.length;
+    built = true;
+    measure();
+    if (!N) {
+      track.innerHTML = '';
+      track.style.transform = 'none';
+      rowsEl.classList.add('is-empty');
+      rowsEl.setAttribute('role', 'note');
+      rowsEl.innerHTML = '<div class="empty micro">NO RULES SET</div>';
+      return;
+    }
+    rowsEl.classList.remove('is-empty');
+    rowsEl.setAttribute('role', 'list');
+    if (!rowsEl.contains(track)) {
+      rowsEl.innerHTML = '';
+      rowsEl.appendChild(track);
+    } else if (rowsEl.querySelector('.empty')) {
+      rowsEl.querySelector('.empty').remove();
+    }
+    let html = items.map((it, i) => rowHTML(it, i + 1)).join('');
+    if (N > VISIBLE) {
+      /* Clones of the first five make the wrap pixel-identical at the seam. */
+      html += items.slice(0, VISIBLE).map((it, i) => rowHTML(it, i + 1)).join('');
+    }
+    track.innerHTML = html;
+    track.style.transform = 'translateY(0)';
+    t0 = performance.now();
+  }
+
+  const ease = (t) => (t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+
+  function frame() {
+    requestAnimationFrame(frame);
+    if (!built || N === 0) return;
+    if (N <= VISIBLE) { track.style.transform = 'translateY(0)'; return; }
+    const el = performance.now() - t0;
+    const k = Math.floor(el / CYCLE);
+    const f = el - k * CYCLE;
+    const from = k % N;
+    const to = from + 1 === N ? N : from + 1;   /* walk onto the clone at the seam */
+    let p;
+    if (f <= HOLD) p = from;
+    else p = REDUCED ? to : from + (to - from) * ease((f - HOLD) / MOVE);
+    track.style.transform = 'translateY(' + (-p * rowH).toFixed(2) + 'px)';
+  }
+
+  const sig = (items) => items.map((i) => i.kick + '\u0000' + i.text).join('\u0001');
 
   T.boot('rules', {
-    /* The ticker is the idle presentation, so it is what this source shows
-       unless something says otherwise: the operator adds the source when they
-       want rules on screen, and a source that painted nothing until the bridge
-       sent a flag would be dead air. rules_ticker:false / rules.ticker:false
-       mutes it; layout.panes switches the whole pane off.
-
-       A picker does not mute it. The picker is the hud+players block
-       (448..712) and this line starts at 712, so nothing covers it: hiding it
-       here blanked a line that is still on air, which is what shells.html says
-       the picker does not do. */
+    /* The list is the pane. It is hidden only when the operator's ticker flag
+       says so, or the layout block hides the pane; an empty list still paints
+       NO RULES SET. */
     has: (m) => {
       const r = (m && m.rules) || {};
-      if (m && (m.rulesTicker === false || r.ticker === false)) return false;
-      return items.length > 0;
+      return !(m && (m.rulesTicker === false || r.ticker === false));
     },
-    render() {
-      if (running) return;
-      running = true;
-      words(items[idx]);
-      cycle();
+    render(m) {
+      const items = list(m);
+      const s = sig(items);
+      if (s === lastSig && built) return;   /* a repeated frame never restarts the scroll */
+      lastSig = s;
+      build(items);
     },
   });
+
+  requestAnimationFrame(frame);
 })();
 </script>
 </body>

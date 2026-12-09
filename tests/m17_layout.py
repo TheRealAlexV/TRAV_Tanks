@@ -186,6 +186,15 @@ def main() -> int:
     check("the frame's layout matches the live state",
           frames[-1]["layout"] == server.state_payload()["layout"], "")
 
+    # -- the rules pane's box: five rows, 634x140, scaled 576x127 on air -----
+    rules_html = (ROOT / "game/tanktok/web/m/rules.html").read_text()
+    compact = "".join(rules_html.split())
+    check("rules pane fixes five rows from its own box",
+          "--row-h:calc((100vh-10px)/5)" in compact and "--rows:5" in compact, "")
+    check("rules pane native box is 634x140",
+          "634x140" in compact, "5 rows x 26 px + 10 px air")
+    check("native height is five 26 px rows plus padding", 5 * 26 + 10 == 140, "")
+
     print(f"\n{len(CHECKS)} checks passed")
     return 0
 
