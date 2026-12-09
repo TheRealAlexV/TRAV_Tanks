@@ -64,6 +64,9 @@ export const CURRENCIES = { coins: 'coins', likes: 'likes' };
 /** Default store file used by the bridge process. */
 export const DEFAULT_DB_PATH = new URL('../data/tanktok.db', import.meta.url).pathname;
 
+/** Persisted runtime stream filter (overrides TIKTOK_STREAM_ID when present). */
+export const DEFAULT_STREAM_FILE = '/opt/tanktok/data/stream.json';
+
 /** Teams, in seat-balancing order. */
 export const TEAMS = ['A', 'B'];
 

@@ -12,7 +12,9 @@
 // unset = the game keeps its open legacy behaviour).
 
 import { EventEmitter } from 'node:events';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { open } from './store.mjs';
@@ -23,8 +25,10 @@ import { TikBoxClient } from './tikbox.mjs';
 import { GameClient } from './game.mjs';
 import { ShellMenu, MENU_MS } from './menu.mjs';
 import { LikeBank } from './likes.mjs';
+import { parse as parseChat } from './grammar.mjs';
 import {
   DEFAULT_DB_PATH,
+  DEFAULT_STREAM_FILE,
   ROSE_GIFT_ID,
   HEART_ME_GIFT_ID,
   HEART_ME_FLEX_GIFT_ID,
@@ -74,10 +78,33 @@ const SHELL_NAMES = Object.freeze({
 /** Game team int (0/1) -> engine team letter. */
 const teamLetter = (team) => (Number(team) === 0 ? 'A' : 'B');
 
+/** Persisted stream filter, or null when the file is missing/corrupt. */
+function readStreamFile(path) {
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'));
+    if (value && typeof value.id === 'string' && value.id.trim() !== '') return value.id;
+  } catch {
+    // no file yet (or unreadable): fall back to env/default
+  }
+  return null;
+}
+
+function writeStreamFile(path, id) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ id }));
+}
+
 export function createBridge(config = {}) {
+  const streamFile = config.streamFile ?? process.env.TANKTOK_STREAM_FILE ?? DEFAULT_STREAM_FILE;
   const cfg = {
     tikboxUrl: config.tikboxUrl ?? process.env.TIKBOX_WS_URL ?? 'wss://tikbox.vaninollc.com/ws',
-    streamId: config.streamId ?? process.env.TIKTOK_STREAM_ID ?? '*',
+    // Precedence on startup: explicit config, persisted file, env, then all streams.
+    streamId:
+      config.streamId ??
+      readStreamFile(streamFile) ??
+      process.env.TIKTOK_STREAM_ID ??
+      '*',
+    streamFile,
     gameUrl: config.gameUrl ?? process.env.GAME_WS_URL ?? 'ws://127.0.0.1:8090/game',
     bridgeToken: config.bridgeToken ?? process.env.TANKTOK_BRIDGE_TOKEN ?? null,
     dbPath: config.dbPath ?? process.env.TANKTOK_DB ?? DEFAULT_DB_PATH,
@@ -96,6 +123,80 @@ export function createBridge(config = {}) {
   const store = open(cfg.dbPath);
   const seats = new Seats(store);
   const ledger = new Ledger(store, { seats, ffa: cfg.ffa, log });
+
+  // --- diagnostics capture -------------------------------------------------
+  // Every inbound event lands in the events table and goes to the console as
+  // one `diag` frame. Write/send failures are logged, never thrown: gift and
+  // chat handling must not depend on the diagnostics path.
+
+  /** JSON detail payload for one event, shaped per kind. */
+  function diagDetail(ev) {
+    switch (ev.kind) {
+      case 'gift':
+        return {
+          gift: ev.giftName ?? null,
+          giftId: ev.giftId ?? null,
+          coins: Number(ev.coins ?? 0),
+          repeat: Number(ev.repeat ?? 1),
+          diamonds: Number(ev.diamondCount ?? 0),
+        };
+      case 'chat':
+        return { text: ev.text ?? '' };
+      case 'like':
+        return { count: Number(ev.likeCount ?? 0) };
+      default:
+        return {};
+    }
+  }
+
+  function sendDiag(payload) {
+    try {
+      game.command({ t: 'diag', ev: payload });
+    } catch (err) {
+      log(`diag_send_failed: ${err?.message ?? err}`);
+    }
+  }
+
+  /** Persist one event row and push its `diag` frame; both are best-effort. */
+  function recordDiag(ev, { outcome = 'none', reason = null } = {}) {
+    const ts = Number(ev.ts) || Date.now();
+    const kind = ev.kind ?? 'unknown';
+    const stream = ev.streamId == null ? null : String(ev.streamId);
+    const detail = diagDetail(ev);
+    const userId = ev.userId == null ? null : String(ev.userId);
+    const userName = ev.displayName ?? ev.username ?? null;
+    let id = ev.eventId != null ? String(ev.eventId) : randomUUID();
+    try {
+      id = store.recordEvent({ id, ts, kind, stream, userId, userName, detail, outcome, reason });
+    } catch (err) {
+      log(`diag_store_failed: ${err?.message ?? err}`);
+    }
+    sendDiag({ id, ts, kind, stream, user: { id: userId, name: userName }, detail, outcome, reason });
+  }
+
+  /** Switch the stream filter now, persist it, and let the console know. */
+  function setStream(id) {
+    cfg.streamId = id;
+    tikbox.setStreamId(id);
+    try {
+      writeStreamFile(cfg.streamFile, id);
+    } catch (err) {
+      log(`stream_persist_failed: ${err?.message ?? err}`);
+    }
+    game.command({ t: 'stream', ok: true, id });
+    log(`stream_filter id=${id}`);
+    return id;
+  }
+
+  /** Accept `{t:"stream",id}` from the console: switch, persist, acknowledge. */
+  function handleStreamFrame(msg) {
+    const id = msg.id;
+    if (typeof id !== 'string' || id.trim() === '') {
+      game.command({ t: 'stream', ok: false, reason: 'bad-id' });
+      return;
+    }
+    setStream(id.trim());
+  }
 
   // Runtime economy mode. `ffa` is owned here, not by the game: the game keeps
   // running single/two; FFA only changes which currency buys seats and turns.
@@ -468,6 +569,7 @@ export function createBridge(config = {}) {
     },
     onText: (msg) => {
       if (msg.t === 'control') answerControl(msg);
+      else if (msg.t === 'stream') handleStreamFrame(msg);
       else if (msg.ok === false) log(`game refused ${msg.cmd ?? 'command'}: ${msg.reason ?? 'no reason'}`);
     },
     onState: (state) => {
@@ -534,6 +636,7 @@ export function createBridge(config = {}) {
       events.emit('tikbox_status', s);
     },
     onEvent: (ev) => onEvent(ev),
+    onDuplicate: (ev) => recordDiag(ev, { outcome: 'ignored', reason: 'duplicate-event' }),
   });
 
   /** Build and send the live overlay data payload to the game server. */
@@ -708,7 +811,7 @@ export function createBridge(config = {}) {
 
   /** Store the follow badge; 0/unknown is not stored (unknown is not "no"). */
   function noteFollow(ev) {
-    if (!ev.userId || !(ev.followRole >= 1)) return;
+    if (!ev.userId || !(ev.followRole >= 1)) return null;
     store.setMeta(`follow:${ev.userId}`, String(ev.followRole));
     // A follow seats and pays one turn, exactly like the first 1-coin gift
     // (PLAN 5.2 as the owner states it; the ledger keeps it once per viewer).
@@ -718,6 +821,7 @@ export function createBridge(config = {}) {
       ensureTurn(res.team);
     }
     events.emit('follow', { userId: ev.userId, followRole: ev.followRole, seat: res });
+    return res;
   }
 
   /**
@@ -746,7 +850,7 @@ export function createBridge(config = {}) {
   }
 
   function onGift(ev) {
-    if (!ev.userId) return;
+    if (!ev.userId) return { outcome: 'ignored', reason: 'no-user' };
     // Seat as it was when the gift arrived: Money Gun heals the gifter's team,
     // and a first-time gifter has no team yet (applyGift would seat them).
     const teamBefore = ledger.get(ev.userId).team;
@@ -759,13 +863,13 @@ export function createBridge(config = {}) {
       // so the catalogue cross-check is live, not a test-only branch.
       diamond_count: ev.diamondCount,
     });
-    if (res.status === 'duplicate') return;
+    if (res.status === 'duplicate') return { outcome: 'ignored', reason: 'duplicate-event' };
     const who = ev.displayName ?? ev.userId;
 
     if (res.status === 'no_id') {
       log(`gift_no_id user=${ev.userId} gift=${ev.giftId} (refused: cannot dedupe without an event id)`);
       notice(ev.userId, 'that gift had no event id, so it could not be verified and was not credited.');
-      return;
+      return { outcome: 'refused', reason: 'no-id' };
     }
     if (res.turnsLost) {
       notice(ev.userId, `the bank is full: ${res.turnsLost} turn(s) from that gift could not be kept.`);
@@ -781,10 +885,12 @@ export function createBridge(config = {}) {
     // Turn-state gifts act on the turn that is live now, so they run before
     // ensureTurn: a Rose must extend the current clock, and a Future Encounter
     // must steal the current turn, never a turn this gift starts itself.
+    let clockAdded = 0;
     if (Number(ev.giftId) === ROSE_GIFT_ID) {
-      const added = turn.roses(ev.userId, ev.repeat ?? 1);
-      if (added) log(`roses: +${added}ms for ${ev.displayName ?? ev.userId}`);
+      clockAdded = turn.roses(ev.userId, ev.repeat ?? 1);
+      if (clockAdded) log(`roses: +${clockAdded}ms for ${ev.displayName ?? ev.userId}`);
     }
+    let steal = null; // null = not a Future Encounter; else delivered|refused|queued
     if (Number(ev.giftId) === FUTURE_ENCOUNTER_GIFT_ID) {
       // The gift itself is the purchase; applyGift holds the id until the steal
       // is delivered or refunded. `purchase: true` only says the price is paid;
@@ -792,74 +898,127 @@ export function createBridge(config = {}) {
       if (res.purchase !== 'steal') {
         log(`steal refused: ${who} (Future Encounter underpaid)`);
         notice(ev.userId, 'your Future Encounter was under the steal price; nothing was charged or stolen.');
+        steal = 'refused';
       } else {
         const verdict = turn.purchaseSteal(ev.userId, { purchaseId: res.purchaseId });
         if (verdict.delivered) {
           ledger.confirmPurchase(res.purchaseId);
           notice(ev.userId, 'your Future Encounter steal is live now.');
+          steal = 'delivered';
         } else if (verdict.refused) {
           refundPurchase(ev.userId, res.purchaseId, verdict.refused);
+          steal = 'refused';
+        } else {
+          // Queued: the engine's steal_queued event publishes the confirmation.
+          steal = 'queued';
         }
-        // Queued: the engine's steal_queued event publishes the confirmation.
       }
     }
+    let healed = null; // null = not a Money Gun; else true|false
     if (Number(ev.giftId) === MONEY_GUN_GIFT_ID) {
-      moneyGun(teamBefore, ev.displayName ?? ev.userId);
+      healed = moneyGun(teamBefore, ev.displayName ?? ev.userId);
     }
 
     ensureTurn(res.team);
 
     // Shell Menu for 90..199 coin gifts
     const coins = Number(ev.coins ?? 0);
-    if (coins >= 90 && coins <= 199) {
+    const menuOpened = coins >= 90 && coins <= 199;
+    if (menuOpened) {
       menu.open(ev.userId);
     }
     publishOverlay();
+
+    // Report whichever action the handler actually took, most specific first.
+    if (steal === 'delivered') return { outcome: 'applied', reason: 'steal' };
+    if (steal === 'refused') return { outcome: 'refused', reason: 'steal-refused' };
+    if (steal === 'queued') return { outcome: 'applied', reason: 'steal-pending' };
+    if (healed === true) return { outcome: 'applied', reason: 'heal' };
+    if (healed === false) return { outcome: 'refused', reason: 'heal-refused' };
+    if (clockAdded > 0) return { outcome: 'applied', reason: 'clock' };
+    if (menuOpened) return { outcome: 'applied', reason: 'shell-menu' };
+    if (Number(res.added) > 0) {
+      return { outcome: 'applied', reason: res.seated ? 'seed-turn' : 'turn-credit' };
+    }
+    if (Number(res.coins) > 0) return { outcome: 'applied', reason: 'banked' };
+    return { outcome: 'ignored', reason: 'no-credit' };
   }
 
   function onChat(ev) {
-    if (!ev.text) return;
+    if (!ev.text) return { outcome: 'ignored', reason: 'empty' };
     noteFollow(ev);
 
     // Shell Menu chat routing (0 to page, 1..9 to select)
-    if (/^[0-9]$/.test(ev.text.trim())) {
-      const digit = Number(ev.text.trim());
+    const text = String(ev.text).trim();
+    if (/^[0-9]$/.test(text)) {
+      const digit = Number(text);
       if (menu.choose(ev.userId, digit) != null) {
-        return;
+        return { outcome: 'applied', reason: 'shell' };
       }
     }
 
     // Aim/power are remembered inside onCommand only once the game acks them.
     // turn.feed owns the controller gate: it ignores (and counts) everyone else.
-    turn.feed(ev.userId, ev.text);
+    const controlling =
+      turn.running && ev.userId && String(turn.controller()) === String(ev.userId);
+    const cmd = parseChat(text) ?? {};
+    const applied = turn.feed(ev.userId, ev.text);
+    if (!controlling) return { outcome: 'ignored', reason: 'not-controller' };
+    if (Object.keys(cmd).length === 0) return { outcome: 'ignored', reason: 'unparsed' };
+    if (cmd.fire) return { outcome: 'applied', reason: 'fire' };
+    if (cmd.aim != null) return { outcome: 'applied', reason: 'aim' };
+    if (cmd.power != null) return { outcome: 'applied', reason: 'power' };
+    if (cmd.shell != null) return { outcome: 'applied', reason: 'shell' };
+    return applied
+      ? { outcome: 'applied', reason: 'aim' }
+      : { outcome: 'ignored', reason: 'no-effect' };
   }
 
   function onLike(ev) {
-    if (!ev.userId) return;
+    if (!ev.userId) return { outcome: 'ignored', reason: 'no-user' };
     noteFollow(ev);
     // No I/O and no overlay here: the ticker flushes the bank and publishes.
     likes.add(ev.userId, ev.likeCount);
+    return { outcome: 'applied', reason: 'banked' };
+  }
+
+  /** A follow seats a new viewer; return what the seat attempt actually did. */
+  function onFollow(ev) {
+    if (!ev.userId) return { outcome: 'ignored', reason: 'no-user' };
+    const res = noteFollow(ev);
+    if (!res) return { outcome: 'ignored', reason: 'no-follow-role' };
+    return res.seated
+      ? { outcome: 'applied', reason: 'seat' }
+      : { outcome: 'ignored', reason: 'already-seated' };
   }
 
   function onEvent(ev) {
     events.emit('event', ev);
     noteName(ev);
-    switch (ev.kind) {
-      case 'gift':
-        onGift(ev);
-        break;
-      case 'chat':
-        onChat(ev);
-        break;
-      case 'like':
-        onLike(ev);
-        break;
-      case 'follow':
-        noteFollow(ev);
-        break;
-      default:
-        break;
+    let result;
+    try {
+      switch (ev.kind) {
+        case 'gift':
+          result = onGift(ev);
+          break;
+        case 'chat':
+          result = onChat(ev);
+          break;
+        case 'like':
+          result = onLike(ev);
+          break;
+        case 'follow':
+          result = onFollow(ev);
+          break;
+        default:
+          result = { outcome: 'none', reason: null };
+          break;
+      }
+    } catch (err) {
+      recordDiag(ev, { outcome: 'none', reason: 'handler-error' });
+      throw err;
     }
+    recordDiag(ev, result);
   }
 
   let ticker = null;

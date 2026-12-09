@@ -5,7 +5,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
+/** Durable event log: one row per inbound TikBox event, for diagnostics. */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS balances (
   user_id      TEXT PRIMARY KEY,
@@ -19,7 +21,19 @@ CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY, ts INTEGER NOT NULL, kind TEXT NOT NULL, stream TEXT,
+  user_id TEXT, user_name TEXT, detail TEXT, outcome TEXT, reason TEXT
+);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts DESC);
 `;
+
+/** Trim the event log every N inserts: cheap amortisation of two deletes. */
+const EVENT_TRIM_EVERY = 200;
+/** Hard cap on retained rows. */
+export const EVENT_MAX = 50_000;
+/** Hard cap on retained age. */
+export const EVENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function open(path) {
   return new Store(path);
@@ -68,10 +82,74 @@ export class Store {
       WHERE balances.display_name IS NOT excluded.display_name
     `);
     this.stmtNameGet = this.db.prepare('SELECT display_name FROM balances WHERE user_id = ?');
-    this.stmtMetaGet = this.db.prepare('SELECT value FROM meta WHERE key = ?');    this.stmtMetaSet = this.db.prepare(`
+    this.stmtMetaGet = this.db.prepare('SELECT value FROM meta WHERE key = ?');
+    this.stmtMetaSet = this.db.prepare(`
       INSERT INTO meta (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
     `);
+    this.stmtEventInsert = this.db.prepare(`
+      INSERT OR IGNORE INTO events
+        (id, ts, kind, stream, user_id, user_name, detail, outcome, reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.stmtEventsTrimOld = this.db.prepare('DELETE FROM events WHERE ts < ?');
+    this.stmtEventsTrim = this.db.prepare(`
+      DELETE FROM events WHERE id NOT IN (
+        SELECT id FROM events ORDER BY ts DESC, rowid DESC LIMIT ?
+      )
+    `);
+    this.stmtEventCount = this.db.prepare('SELECT COUNT(*) AS c FROM events');
+    this.stmtEventsList = this.db.prepare(`
+      SELECT id, ts, kind, stream, user_id, user_name, detail, outcome, reason
+      FROM events ORDER BY ts DESC, rowid DESC LIMIT ?
+    `);
+    this.eventWrites = 0;
+  }
+
+  /**
+   * Persist one inbound event. `detail` is stored as JSON text.
+   * A repeat of the same TikBox event id (a duplicate delivery, recorded as an
+   * outcome in its own right) gets a suffixed id so both rows survive.
+   * @returns {string} the id actually stored
+   */
+  recordEvent(event) {
+    const detail = event.detail == null
+      ? null
+      : (typeof event.detail === 'string' ? event.detail : JSON.stringify(event.detail));
+    const write = (id) => this.stmtEventInsert.run(
+      id,
+      Math.trunc(Number(event.ts) || Date.now()),
+      String(event.kind ?? 'unknown'),
+      event.stream == null ? null : String(event.stream),
+      event.userId == null ? null : String(event.userId),
+      event.userName == null ? null : String(event.userName),
+      detail,
+      event.outcome == null ? 'none' : String(event.outcome),
+      event.reason == null ? null : String(event.reason)
+    );
+    let id = event.id != null ? String(event.id) : randomUUID();
+    if (write(id).changes === 0) {
+      id = `${id}:dup:${randomUUID()}`;
+      write(id);
+    }
+    this.eventWrites += 1;
+    if (this.eventWrites % EVENT_TRIM_EVERY === 0) this.trimEvents();
+    return id;
+  }
+
+  /** Keep at most 7 days and EVENT_MAX rows; called from recordEvent. */
+  trimEvents(now = Date.now()) {
+    this.stmtEventsTrimOld.run(now - EVENT_TTL_MS);
+    this.stmtEventsTrim.run(EVENT_MAX);
+  }
+
+  eventCount() {
+    return Number(this.stmtEventCount.get().c);
+  }
+
+  /** Newest events first, for the diagnostics test/console. */
+  listEvents(limit = 100) {
+    return this.stmtEventsList.all(Math.max(0, Math.trunc(limit))).map((r) => ({ ...r }));
   }
 
   /** Full balance row, or null when the viewer has never been seen. */

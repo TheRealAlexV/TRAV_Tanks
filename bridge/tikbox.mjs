@@ -127,14 +127,16 @@ export class TikBoxClient {
   /**
    * @param {{url: string, streamId?: string,
    *          onEvent?: (ev: object) => void,
+   *          onDuplicate?: (ev: object) => void,
    *          onStatus?: (status: object) => void,
    *          log?: (line: string) => void,
    *          WebSocketImpl?: typeof WebSocket}} opts
    */
-  constructor({ url, streamId = '*', onEvent = () => {}, onStatus = () => {}, log = () => {}, WebSocketImpl = WebSocket }) {
+  constructor({ url, streamId = '*', onEvent = () => {}, onDuplicate = () => {}, onStatus = () => {}, log = () => {}, WebSocketImpl = WebSocket }) {
     this.url = url;
     this.streamId = streamId;
     this.onEvent = onEvent;
+    this.onDuplicate = onDuplicate;
     this.onStatus = onStatus;
     this.log = log;
     this.WS = WebSocketImpl;
@@ -256,7 +258,16 @@ export class TikBoxClient {
       return;
     }
     if (!ev) return;
-    if (!this._dedupe(ev.eventId)) return;
+    if (!this._dedupe(ev.eventId)) {
+      // A re-delivered frame is still a diagnostic event: report it, but never
+      // run the handler twice.
+      try {
+        this.onDuplicate(ev);
+      } catch (err) {
+        this._bad(`duplicate:${ev.kind}`, text, err);
+      }
+      return;
+    }
 
     this.frames += 1;
     try {
@@ -284,6 +295,11 @@ export class TikBoxClient {
     if (this.badFrames.has(message)) return;
     this.badFrames.add(message);
     this.log(`tikbox: dropped bad frame (${message}): ${String(text).slice(0, 200)}`);
+  }
+
+  /** Switch the stream filter in place; new frames obey it immediately. */
+  setStreamId(streamId) {
+    this.streamId = streamId;
   }
 
   close() {
