@@ -1,7 +1,7 @@
 # tanktok operator manual
 
 For the person running the stream; no code reading assumed. Facts are for
-commit `ef6a5a1`. Where the code disagrees with an earlier description, the
+commit `19a4ace`. Where the code disagrees with an earlier description, the
 code wins and the difference is reported, not hidden here.
 
 ## 1. Getting in
@@ -20,7 +20,9 @@ never sends it to the other domain, and a login gate there could only bounce
 between Google and the redirect forever. Bookmark the canonical URL.
 
 After sign-in the page lists the available session. There is one, because one
-game process serves one match. Click it to connect.
+game process serves one match. Click it to connect. Every panel below, the
+activity tail, its history search and the TikTok account panel included, is on
+that one page; there is no second console to open.
 
 `?op=<token>` still works for scripts. The token is `TANKTOK_OPERATOR_TOKEN` in
 `/etc/tanktok/game.env` (mode `0640`, `root:tanktok`). `tanktok-game.service`
@@ -50,6 +52,9 @@ session listing needs `X-Auth-Request-Email`, and driving needs the token.
 | Panes | links to hud, players, notice, shells, rules, plus force and portrait |
 | Players | roster with seat, team, coins, credits, turn marker; add, set, kick; seat-by-name |
 | Flow | pause, resume, mode, takeover, release, inject, heal, grant, special, reset, FFA |
+| Activity | the live tail of what TikBox sent and what the game did with it |
+| History search | the same events from the bridge's database, filtered and paged |
+| TikTok account | the stream row id the game reads, and the ids it has heard from |
 
 **Bots.** One switch. Delay is 0–60 s (min and max). Aim error is 0–30
 degrees. Power jitter is 0–30. Skill is 0–3, with min less than or equal to
@@ -78,6 +83,86 @@ Takeover a tank and drive it with aim and fire; release it when done. Inject a
 chat line. Heal a tank, grant a shell, or start a special round. Reset the
 ledger, likes or all; FFA toggles the free-for-all economy. Every control
 disables itself when the socket drops.
+
+**Activity.** One row per inbound event: time, kind, user, detail, and the
+game's answer to it. The kinds are gift, chat, like and follow; `other` covers
+join, share and subscribe. The tail keeps the newest 600 events in memory and
+draws 300 rows. The kind chips turn a kind on and off, `only problems` keeps
+just the `ignored` and `refused` rows, and `find` matches the user name or the
+detail text. Pause stops the drawing, never the reading: the header counts what
+arrived while paused (`paused · buffering · N events`) and resume shows all of
+it, so a burst cannot slip past. Above about twenty likes a second the like
+rows fold into one `+N likes` row and the panel says `coalescing likes — ~N/s`;
+when the rate drops, each like is its own row again. The copy button on a row
+puts that event, raw, on the clipboard as JSON. `export csv` writes either the
+live tail or the history results; the columns are exactly
+`ts_iso,kind,stream,user_id,user_name,detail,outcome,reason`.
+
+The answer column carries the bridge's reason for what it did, and these are
+its words:
+
+| You see | What it means |
+|---|---|
+| `seated, +1 turn` | a new viewer took a seat and was given one turn |
+| `N turns banked` | the viewer already had a seat; N turns were added to their balance |
+| `menu opened` | a gift priced 90–199 coins opened the shell menu for that viewer |
+| `team healed` | a Money Gun landed on a team and healed it |
+| `clock +2s` | a rose from the turn's controller added two seconds to that turn (capped at 60 s) |
+| `turn stolen` | a Future Encounter gift took the turn for its buyer, or queued it for the next one |
+| `fired` | a chat command fired the viewer's tank |
+| `aim 45°` | a chat command set the aim, with the angle it set |
+| `ignored — not their turn` | chat from someone who does not hold the tank; nothing was sent |
+| `ignored — not a command` | chat that parsed to no aim, power, fire or shell |
+| `duplicate gift` | the same gift event id arrived twice; the second changed nothing |
+| `—` | no answer was recorded (an empty or `none` outcome) |
+
+The panel prints whatever `reason` the bridge sends, verbatim; the outcome
+itself colours the row. Today's bridge sends the short token rather than the
+sentence, so the same rows read `seed-turn`, `banked`, `shell-menu`, `heal`,
+`clock`, `steal`, `fire`, `aim`, `not-controller`, `unparsed` and
+`duplicate-event`; they mean the rows above, and an `ignored` row still reads
+`ignored — <reason>`. A server that does not send diagnostics yet is named on
+the panel instead of being left looking empty.
+
+**History search.** Open `history search` under the tail. It reads the bridge's
+own database, not the browser, so it holds events that arrived before the page
+was opened. The form is the kind chips (gift, chat, like, follow, other), a
+`user` field, a `find` field for text, and from/to times; `search` replaces the
+list and `load older` appends the next page, 200 events a page, oldest last.
+The from/to fields narrow the pages already loaded rather than asking for a new
+query, and the panel says so. When the bridge has no `events` table, or the
+file cannot be read, the answer is `no history yet` — that is the missing table,
+not an empty match. History survives a bridge restart and a reboot because it is
+rows in `/opt/tanktok/data/tanktok.db`, table `events`. The bridge keeps at most
+**50,000 events or 7 days, whichever comes first**; older rows are trimmed
+automatically as new ones arrive. Clearing it means deleting rows, not
+restarting anything:
+
+```sh
+sudo -u tanktok sqlite3 /opt/tanktok/data/tanktok.db 'DELETE FROM events;'
+```
+
+The bridge holds the file open in WAL mode, so the delete lands beside it; the
+game, the bridge and the services need no restart, and the next query simply
+returns nothing. Use the `sqlite3` CLI if it is installed on the CT, or any
+other sqlite3 client against the same path; the panel itself needs no action.
+`ANALYZE` and `VACUUM` are optional housekeeping, not part of the clear.
+
+**TikTok account.** The header shows the active filter, in the form
+`filter: <row id>`; `*` means every account, which is the shipped default. The
+list below it is the ring buffer's per-account tail: each stream id seen since
+the game started, with its event count and the time of its newest event, and the
+active one tagged. To switch, pick an id in the dropdown or type one in `row id`
+and press `apply`; the bridge changes its filter in place, so the next frame
+obeys it and nothing restarts. The choice is written to
+`/opt/tanktok/data/stream.json` as `{"id":"…"}` and read back on start-up before
+the environment, so it survives a restart. The id is TikBox's **row id**, not a
+handle: `default` is the seeded row that TikBox uses for `@therealalexv`, and
+any account added later gets its own. The handle itself is edited in TikBox at
+`https://tikbox.vaninollc.com/settings`, so after adding an account there,
+select its row id here or the game keeps reading the old one. An empty id is
+refused with `bad-id`; if writing `stream.json` fails, the bridge logs it and
+the switch still applies for the life of the process.
 
 ## 3. How viewers play
 

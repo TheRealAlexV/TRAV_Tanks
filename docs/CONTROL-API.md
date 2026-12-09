@@ -416,6 +416,9 @@ write the bridge's ledger:
   `null` when this page reached the end.
 - A missing, locked or unreadable database is not an error:
   `{"t":"diag","id":"q1","ok":false,"reason":"no-history"}`.
+- The table is capped by the bridge at the newest 50,000 rows and 7 days
+  (`EVENT_MAX`/`EVENT_TTL_MS` in `bridge/store.mjs`), whichever is hit first, so
+  an old event can be absent because it was trimmed, not because it never came.
 
 Both forms are operator-only; a viewer or bridge socket gets the usual
 `{"ok":false,"reason":"refused-auth","cmd":"diag"}`.

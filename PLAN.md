@@ -2,7 +2,7 @@
 
 A TikTok LIVE tank battle. Viewers buy turns with gifts (or with likes in free-for-all), are split into two balanced teams, and take turns aiming and firing their team's tank through chat, while likes and larger gifts bend the odds. It runs as a 16:9 panel occupying the middle third of a 720x1280 vertical stream.
 
-Everything is named **tanktok**: the domain `tanktok.therealalexv.com`, the CT, the systemd units, the repo, the database.
+Everything is named **tanktok**: the domain `tanktok.vaninollc.com` (with the legacy name `tanktok.therealalexv.com` still serving every public path), the CT, the systemd units, the repo, the database.
 
 Status: **built and deployed.** The headless game, WebSocket panel, Node
 bridge, vendored portrait patches, systemd units and the Python/Node test
@@ -376,7 +376,7 @@ Idempotency: `aim`/`power` absolute; `fire` carries a nonce remembered 60s; gift
 - New CT via `vaninollc-deploy`: `pvesh get /cluster/nextid`, free IP from NetBox, Ubuntu 24.04, 2 vCPU / 2 GB / 10 GB, hostname `tanktok`.
 - `tanktok-game.service`: `python3 -m tanktok --port 8090`, binds `0.0.0.0:8090`.
 - `tanktok-bridge.service`: Node 22, no listening port.
-- nginx vhost `tanktok.therealalexv.com` on web01, proxying to the CT with `Upgrade`/`Connection` and `proxy_read_timeout 3600s`, matching the TikBox vhost.
+- nginx vhosts on web01 for two names, one origin: `tanktok.vaninollc.com` (the operator name; public paths open, `/control` behind the shared oauth2-proxy) and the legacy `tanktok.therealalexv.com` (same public paths, `/control` a single 301 to the canonical host, never gated). Both proxy to the CT with `Upgrade`/`Connection` and `proxy_read_timeout 3600s`, matching the TikBox vhost.
 - Operator token in `/etc/tanktok/operator.token`, mode `0600`, checked on every operator command.
 
 ---
