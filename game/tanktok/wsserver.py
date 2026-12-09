@@ -49,9 +49,11 @@ import random
 import secrets
 import selectors
 import socket
+import sqlite3
 import struct
 import sys
 import time
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -120,6 +122,9 @@ ROLE_OPERATOR = "operator"
 # Ledger commands travel over the socket to the bridge, which owns the ledger.
 CONTROL_COMMANDS = frozenset({"seat", "kick", "credits", "reset", "ffa"})
 CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
+# Diag history lives in the bridge's sqlite database, read-only.  A missing or
+# locked file is not a server error: the query answers ``no-history``.
+DIAG_DB = "/opt/tanktok/data/tanktok.db"
 # Session picker: the console lists what the server has (names and opaque ids,
 # never a secret) and claims one with a short-lived single-use ticket.  The
 # ticket is minted only on the /control route, the same route the console page
@@ -136,7 +141,7 @@ MAX_TICKETS = 64               # live tickets; older ones are pruned on mint
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
-    "bots", "botcfg", "match", "rules",
+    "bots", "botcfg", "match", "rules", "diag", "stream",
 })
 # The portrait overlay set: which panes the operator is showing.  This is panel
 # state, not an OBS scene: the server tells the overlays what was asked for and
@@ -323,6 +328,14 @@ class Server:
         self._idle_phase: str | None = None
         self._idle_since: float | None = None
         self._idle_logged = False
+        # Diag: the newest events the bridge reported, a ring buffer in memory so
+        # the console has a tail even when sqlite is unavailable, and the stream
+        # the operator last selected (the bridge persists it too).
+        self.diag_db = os.environ.get("TANKTOK_DB") or DIAG_DB
+        self._diag: deque[dict] = deque(maxlen=protocol.DIAG_RING)
+        self._diag_stream = "default"
+        self._diag_seq = 0
+        self._diag_dropped = 0         # malformed frames; counted, never logged
 
     # ``paused`` lives on the Arena so every state frame carries it (B5).
     @property
@@ -842,8 +855,13 @@ class Server:
                 "demo": bool(self.layout.get("demo", False)),
                 "panes": dict(self.layout["panes"])}
 
-    def state_payload(self, now: float | None = None) -> dict:
-        """One state frame: the arena's view, the bridge overlay, and server truth."""
+    def state_payload(self, now: float | None = None, diag: bool = False) -> dict:
+        """One state frame: the arena's view, the bridge overlay, and server truth.
+
+        ``diag`` adds the operator diagnostics tail (``diag``, ``diag_stream``).
+        It is opt-in because those 50 events are the only big part of the frame,
+        and only the console reads them; a viewer's 4 Hz push keeps its old size.
+        """
         state = self.arena.state()
         if self.overlay:
             state.update(self.overlay)
@@ -903,7 +921,34 @@ class Server:
                 self.arena.event("notice", str(notice["text"]))
         elif notice is None:
             self._notice_seen = None
+        # Diag: the newest 50 events (a low-priority safety net; the live push is
+        # the primary path) and which stream the operator selected, with the
+        # per-stream tail the ring buffer can prove was seen.  Copies, so a frame
+        # never hands out live state; the event dicts are json-ready already.
+        # Operator-only: the tail is the one big part of a frame, and a viewer has
+        # no use for (or right to) the chat/gift detail it carries.
+        if diag:
+            state["diag"] = [dict(ev) for ev in list(self._diag)[-protocol.DIAG_TAIL:]]
+            state["diag_stream"] = {"id": self._diag_stream,
+                                    "observed": self._diag_observed()}
         return state
+
+    def _diag_observed(self) -> list[dict]:
+        """Per stream: newest ts seen and how many events, from the ring buffer."""
+        seen: dict[str, dict] = {}
+        for event in self._diag:
+            name = event.get("stream") or ""
+            entry = seen.get(name)
+            if entry is None:
+                seen[name] = {"stream": name, "lastTs": event.get("ts") or 0,
+                              "count": 1}
+                continue
+            entry["count"] += 1
+            ts = event.get("ts") or 0
+            if ts > entry["lastTs"]:
+                entry["lastTs"] = ts
+        return sorted(seen.values(), key=lambda item: (-item["lastTs"],
+                                                       item["stream"]))
 
     def advance(self, seconds: float) -> float:
         """Step ``seconds`` of virtual time exactly as the live loop does.
@@ -940,8 +985,23 @@ class Server:
                     text = json.dumps(state, separators=(",", ":"), ensure_ascii=False)
             self._last_state_at = now
             msg = bytes((protocol.STATE,)) + text.encode("utf-8")
+            operators = [c for c in ready if c.role == ROLE_OPERATOR]
             for client in ready:
-                self._send_binary(client, msg)
+                if client.role != ROLE_OPERATOR:
+                    self._send_binary(client, msg)
+            if operators:
+                # The console alone gets the diagnostics tail.  Rebuilt from the
+                # same state dict, so the two frames can never disagree.
+                full = dict(state)
+                full["diag"] = [dict(ev) for ev in
+                                list(self._diag)[-protocol.DIAG_TAIL:]]
+                full["diag_stream"] = {"id": self._diag_stream,
+                                       "observed": self._diag_observed()}
+                op_text = json.dumps(full, separators=(",", ":"),
+                                     ensure_ascii=False)
+                op_msg = bytes((protocol.STATE,)) + op_text.encode("utf-8")
+                for client in operators:
+                    self._send_binary(client, op_msg)
 
     # -- socket plumbing --------------------------------------------------
     def _accept(self, listener: socket.socket) -> None:
@@ -1388,6 +1448,18 @@ class Server:
             self._complete_control(command)
             return
 
+        if kind == "diag" and client.role == ROLE_BRIDGE:
+            # A live diag event from the bridge: validate, keep, forward. Never a
+            # reply and never a raise; a malformed frame is dropped and counted.
+            self._accept_diag(command)
+            return
+
+        if kind == "stream" and client.role == ROLE_BRIDGE:
+            # The bridge's answer to an operator's selection: unchanged, to the
+            # operators only, and a successful id becomes the remembered one.
+            self._stream_result(command)
+            return
+
         if kind in OPERATOR_COMMANDS and client.role != ROLE_OPERATOR:
             # The bridge owns the overlay and every game effect (special round,
             # shell menu, Money Gun heal); nothing else operator-only is its job.
@@ -1397,7 +1469,8 @@ class Server:
                 return
 
         if kind == "state":
-            self._send_binary(client, protocol.encode_state(self.state_payload()))
+            self._send_binary(client, protocol.encode_state(
+                self.state_payload(diag=(client.role == ROLE_OPERATOR))))
         elif kind == "overlay":
             payload = command.get("data")
             if isinstance(payload, dict):
@@ -1440,6 +1513,10 @@ class Server:
             self._reply(client, self._operate(client, kind, command))
         elif kind == "rules":
             self._rules_command(client, command)
+        elif kind == "diag":
+            self._diag_query(client, command)
+        elif kind == "stream":
+            self._stream_command(client, command)
 
     def _reply(self, client: Client, payload: dict) -> None:
         self._send_text(client, json.dumps(payload, separators=(",", ":")))
@@ -1550,6 +1627,169 @@ class Server:
             if not client.closed:
                 self._reply(client, {"ok": False, "reason": "bridge-timeout",
                                      "cmd": entry["cmd"]})
+
+    # -- diag: the bridge's event feed and the operator's history query ----
+    def _accept_diag(self, command: dict) -> None:
+        """Keep one bridge diag event, then push it live to every operator.
+
+        A malformed frame is not an error: it is counted and dropped.  Its
+        contents are never logged, only the count of frames that failed.
+        """
+        event = protocol.normalise_diag_event(command.get("ev"))
+        if event is None:
+            self._diag_dropped += 1
+            return
+        if not event["id"]:
+            self._diag_seq += 1
+            event["id"] = f"diag-{event['ts']}-{self._diag_seq}"
+        self._diag.append(event)
+        self._push_diag(event)
+
+    def _push_diag(self, event: dict) -> None:
+        """Live frame to operators only: never a viewer, never the bridge."""
+        payload = json.dumps({"t": "diag", "ev": event, "live": True},
+                             separators=(",", ":"), ensure_ascii=False)
+        frame = _frame(0x1, payload.encode("utf-8"))
+        for client in list(self.clients):
+            if (client.ws and not client.closed
+                    and client.role == ROLE_OPERATOR):
+                self._send(client, frame)
+
+    def _diag_query(self, client: Client, command: dict) -> None:
+        """Operator history query: sqlite read-only, or the ring buffer's no-data."""
+        qid = command.get("id")
+        reply = {"t": "diag", "id": qid}
+        try:
+            found = self._diag_read(command)
+        except Exception:                     # noqa: BLE001 - never a 500
+            found = None
+        if found is None:
+            reply.update({"ok": False, "reason": "no-history"})
+        else:
+            events, next_before = found
+            reply.update({"ok": True, "events": events,
+                          "nextBefore": next_before, "count": len(events)})
+        self._send_text(client, json.dumps(reply, separators=(",", ":"),
+                                           ensure_ascii=False))
+
+    @staticmethod
+    def _diag_limit(command: dict) -> int:
+        limit = command.get("limit")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            return 100
+        return max(1, min(500, limit))
+
+    def _diag_read(self, command: dict):
+        """(events, nextBefore) from the bridge's sqlite, or None if unreadable."""
+        path = self.diag_db
+        if not path or not os.path.isfile(path):
+            return None
+        where: list[str] = []
+        args: list = []
+        kinds = command.get("kinds")
+        if isinstance(kinds, list):
+            wanted = [kind for kind in kinds
+                      if isinstance(kind, str) and kind in protocol.DIAG_KINDS]
+            if not wanted:
+                return [], None               # a filter that matches nothing
+            where.append("kind IN (%s)" % ",".join("?" * len(wanted)))
+            args.extend(wanted)
+        for name, column in (("since", "ts >= ?"), ("before", "ts < ?")):
+            value = command.get(name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            where.append(column)
+            args.append(int(value))
+        text = command.get("q")
+        if isinstance(text, str) and text:
+            pattern = "%" + (text.lower().replace("\\", "\\\\")
+                             .replace("%", "\\%").replace("_", "\\_")) + "%"
+            where.append("(lower(user_name) LIKE ? ESCAPE '\\'"
+                         " OR lower(detail) LIKE ? ESCAPE '\\')")
+            args.extend((pattern, pattern))
+        user = command.get("user")
+        if isinstance(user, (str, int)) and not isinstance(user, bool):
+            where.append("user_id = ?")
+            args.append(user)
+        limit = self._diag_limit(command)
+        sql = "SELECT * FROM events"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY ts DESC, id DESC LIMIT ?"
+        args.append(limit + 1)                # one extra tells us there is more
+        try:
+            uri = Path(path).resolve().as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, check_same_thread=False,
+                                   timeout=1.0)
+        except sqlite3.Error:
+            return None
+        try:
+            cursor = conn.execute(sql, args)
+            columns = [item[0] for item in cursor.description or ()]
+            rows = cursor.fetchall()
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+        events = [self._diag_row(columns, row) for row in rows[:limit]]
+        next_before = events[-1]["ts"] if len(rows) > limit and events else None
+        return events, next_before
+
+    @staticmethod
+    def _diag_row(columns: list[str], row) -> dict:
+        record = dict(zip(columns, row))
+        detail = record.get("detail")
+        if isinstance(detail, str):
+            try:
+                detail = json.loads(detail)
+            except ValueError:
+                detail = {"text": detail}
+        elif not isinstance(detail, dict):
+            detail = {}
+        kind = record.get("kind")
+        outcome = record.get("outcome")
+        return {
+            "id": record.get("id"),
+            "ts": record.get("ts") or 0,
+            "kind": kind if kind in protocol.DIAG_KINDS else "unknown",
+            "stream": record.get("stream") or "",
+            "user": {"id": record.get("user_id") or "",
+                     "name": record.get("user_name") or ""},
+            "detail": detail,
+            "outcome": outcome if outcome in protocol.DIAG_OUTCOMES else "none",
+            "reason": record.get("reason") or "",
+        }
+
+    def _stream_command(self, client: Client, command: dict) -> None:
+        """Relay a stream selection to the bridge; the bridge's answer comes back."""
+        wanted = command.get("id")
+        if not isinstance(wanted, str) or not wanted:
+            self._reply(client, {"t": "stream", "ok": False, "id": wanted,
+                                 "reason": "bad-args"})
+            return
+        self._diag_stream = wanted            # remembered even before the answer
+        if self.bridge is None or self.bridge.closed:
+            self._reply(client, {"t": "stream", "ok": False, "id": wanted,
+                                 "reason": "no-bridge"})
+            return
+        self._reply(self.bridge, {"t": "stream", "id": wanted})
+
+    def _stream_result(self, command: dict) -> None:
+        """The bridge's stream answer: to operators only, id remembered on success."""
+        reply: dict = {"t": "stream", "ok": bool(command.get("ok"))}
+        wanted = command.get("id")
+        if isinstance(wanted, str):
+            reply["id"] = wanted
+            if reply["ok"]:
+                self._diag_stream = wanted
+        reason = command.get("reason")
+        if isinstance(reason, str):
+            reply["reason"] = reason
+        payload = json.dumps(reply, separators=(",", ":"))
+        for client in list(self.clients):
+            if (client.ws and not client.closed
+                    and client.role == ROLE_OPERATOR):
+                self._send_text(client, payload)
 
     # -- console commands ---------------------------------------------------
     def _operate(self, client: Client, kind: str, command: dict) -> dict:

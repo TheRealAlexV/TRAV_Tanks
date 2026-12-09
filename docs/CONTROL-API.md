@@ -233,6 +233,22 @@ client-side dedupe (`wsserver.py:849-851`).
 `panes` controls which portrait panes an OBS source shows. It is panel state;
 the server never arranges OBS scenes itself.
 
+`diag` is the newest 50 diag events the server has accepted from the bridge
+(`wsserver.py` `state_payload`, ring buffer of 2000). It is a safety net for a
+console that missed a live push, not the primary path: every accepted event is
+also pushed immediately as its own text frame (see §5). The same frame carries
+`diag_stream`:
+
+```json
+{"id": "default",
+ "observed": [{"stream": "account-a", "lastTs": 1700000000123, "count": 17}]}
+```
+
+`id` is the stream the operator last selected. `observed` is derived from the
+ring buffer — per stream, the newest `ts` seen and how many events — so the
+console can show which account is actually producing events regardless of what
+was selected.
+
 ## 5. Client → server commands
 
 Every command is one UTF-8 JSON text frame. Parsing is bounded: >64 KiB or
@@ -282,6 +298,8 @@ drops that client only (`wsserver.py:1205-1211`).
 | `mode` | `value:"single"\|"two"` | `{ok:true, mode, restarted:true}` | refused mid-round (`wsserver.py:1500-1512`) |
 | `layout` | `force?`, `portrait?`, `panes?` | `{ok:true, cmd:"layout", layout:{...}}` | merges; unknown pane ids ignored; a non-boolean refuses the whole command (`wsserver.py:1398-1434`) |
 | `rules` | `list?` | `{t:"rules", ok:true, count:N}` after a replace; `{t:"rules", ok:true, list:[...]}` for a read | operator-only; replaces the whole list, never partially; validation `bad-field:list` refuses everything (see below) |
+| `diag` | `id?`, `limit?`, `before?`, `since?`, `kinds?`, `q?`, `user?` | `{t:"diag", id, ok:true, events:[...], nextBefore, count}` or `{t:"diag", id, ok:false, reason:"no-history"}` | operator-only history query (see §5 Diagnostics) |
+| `stream` | `id` | relayed to the bridge, whose `{t:"stream", ok, id, reason?}` answer comes back to every operator | operator-only; selects which bridge account feeds diag |
 
 `inject` selects its tank by `i`, else `team` (0/1), else the operator's
 takeover, else the current turn (`wsserver.py:1437-1472`).
@@ -348,6 +366,72 @@ Bridge answer: `{"t":"control_result","id":n,"ok":bool,"detail":{...}}`
 (`bridge/index.mjs:451-456`; `wsserver.py:1337-1352`). The operator never sees
 the internal `id`; its reply is `{ok, cmd, detail?}`. With no bridge connected
 the relay fails immediately with `{"ok":false,"reason":"no-bridge","cmd":...}`.
+
+### Diagnostics (`diag`)
+
+Two directions share the `diag` verb; they are distinguishable by `ev`.
+
+**Bridge → server, live event.** The bridge sends one frame per user action:
+
+```json
+{"t":"diag","ev":{"id":"a1","ts":1700000000123,"kind":"gift","stream":"account-a",
+                  "user":{"id":"12345","name":"Marcus"},"detail":{"gift":"rose"},
+                  "outcome":"applied","reason":""}}
+```
+
+`kind` is one of `gift chat like follow join share subscribe unknown`;
+`outcome` one of `applied ignored refused none`. Validation is deliberately
+loose: unknown `kind`/`outcome` coerce to `unknown`/`none`, missing fields
+default, and a frame whose `ev` is not an object is counted and dropped. A
+malformed frame never closes the bridge socket and is never logged beyond that
+count. The server keeps the newest 2000 events in memory and forwards every
+accepted one immediately:
+
+```json
+{"t":"diag","ev":{...},"live":true}
+```
+
+That push goes to operator sockets only — never a viewer, never the bridge.
+
+**Operator → server, history query.** The bridge also persists events in its
+sqlite database (`TANKTOK_DB`, default `/opt/tanktok/data/tanktok.db`), table
+`events`. The server reads it **read-only** (`file:…?mode=ro`), so it can never
+write the bridge's ledger:
+
+```json
+{"t":"diag","id":"q1","limit":200,"before":1700000000000,
+ "kinds":["gift","chat"],"q":"marcus","user":"12345","since":0}
+```
+
+```json
+{"t":"diag","id":"q1","ok":true,"events":[...],"nextBefore":1699999990000,"count":200}
+```
+
+- `limit` is clamped to 1–500 (default 100). `events` are ordered
+  `ts DESC, id DESC`.
+- `kinds` filters `kind`; `since`/`before` are ms bounds on `ts`
+  (`ts >= since`, `ts < before`); `user` matches `user_id` exactly; `q` matches
+  `user_name` or the `detail` JSON text, case-insensitively.
+- `nextBefore` is the `ts` to pass as `before` for the next, older page, or
+  `null` when this page reached the end.
+- A missing, locked or unreadable database is not an error:
+  `{"t":"diag","id":"q1","ok":false,"reason":"no-history"}`.
+
+Both forms are operator-only; a viewer or bridge socket gets the usual
+`{"ok":false,"reason":"refused-auth","cmd":"diag"}`.
+
+### Stream selection (`stream`)
+
+```json
+{"t":"stream","id":"account-a"}
+```
+
+The server relays it to the bridge unchanged and remembers the id. The bridge
+answers `{"t":"stream","ok":true|false,"id":"…","reason":"…"}`, and that answer
+is forwarded to every operator socket. The remembered id appears in the state
+frame as `diag_stream.id`, next to the ring-buffer's `observed` per-stream tail
+(§4). The bridge persists the selection too, so a restart resumes the same
+account. Viewer and bridge sockets are refused (`refused-auth`).
 
 ## 6. Worked examples
 
@@ -524,7 +608,12 @@ throwaway port and the real Node bridge. It covers, as separate PASS/FAIL lines:
   headers;
 - `rules`: an operator replace lands in the next `0x03` frame, a viewer is
   refused, every invalid shape (`bad-field:list`) changes nothing, and a fresh
-  server process reloads the list from `TANKTOK_RULES_FILE`.
+  server process reloads the list from `TANKTOK_RULES_FILE`;
+- `diag`/`stream`: a bridge diag frame reaches an operator socket and not a
+  viewer, a malformed one is dropped without closing the bridge, the history
+  query honours `kinds`/`q`/`user`/`since`/`before`/`limit`/`nextBefore` against
+  a seeded sqlite, a missing database answers `no-history`, a viewer is
+  refused, and a `stream` selection round-trips and shows in `diag_stream`.
 
 Run it before changing any of these semantics; a change to a refusal verb,
 role gating, the clamp or nonce handling fails loudly:

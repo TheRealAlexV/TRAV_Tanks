@@ -36,6 +36,11 @@ Covered, one printed PASS/FAIL line each:
       is refused, every invalid shape refuses the whole command with nothing
       applied, an empty list is accepted, and the list is persisted under the
       ``TANKTOK_RULES_FILE`` temp path.
+  11. ``diag``/``stream``: a bridge diag frame reaches an operator and not a
+      viewer, a malformed one is dropped without closing the bridge, the
+      history query honours every filter against a seeded sqlite, a missing
+      database answers ``no-history``, a viewer is refused, and a ``stream``
+      selection relays and lands in ``diag_stream``.
 
 Contract notes, so this test pins what the code documents rather than a
 wish: a socket starts as a viewer and may always *read* ``state`` (docs/
@@ -56,6 +61,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import sys
 import tempfile
 import time
@@ -139,6 +145,67 @@ def wait_state(client: WSClient, predicate, timeout: float = 10.0,
         if predicate(last):
             return last
 
+
+def recv_text(client: WSClient, timeout: float = 3.0):
+    """The next text JSON object, skipping binary frames; None on timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        msg = client.recv_message(left)
+        if msg is None:
+            continue
+        opcode, payload = msg
+        if opcode != 0x1:
+            continue
+        try:
+            return json.loads(payload.decode("utf-8"))
+        except ValueError:
+            continue
+
+def recv_diag(client: WSClient, timeout: float = 3.0):
+    """The next live diag push, or None."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        obj = recv_text(client, left)
+        if obj is None:
+            return None
+        if obj.get("t") == "diag" and obj.get("live") is True:
+            return obj
+
+def recv_stream(client: WSClient, timeout: float = 3.0):
+    """The next ``t:"stream"`` frame, or None."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        obj = recv_text(client, left)
+        if obj is None:
+            return None
+        if obj.get("t") == "stream":
+            return obj
+
+def diag_query(client: WSClient, filters: dict, qid: str, timeout: float = 6.0):
+    """Send one history query and return the reply carrying its id."""
+    command = {"t": "diag", "id": qid}
+    command.update(filters)
+    client.send_json(command)
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise AssertionError(f"diag reply {qid} never arrived")
+        obj = recv_text(client, left)
+        if obj is None:
+            continue
+        if (obj.get("t") == "diag" and obj.get("id") == qid
+                and "ok" in obj and obj.get("live") is not True):
+            return obj
 
 def eventually(predicate, timeout: float = 1.0, step: float = 0.01):
     """Poll a piece of in-process state for a short, bounded window."""
@@ -964,6 +1031,194 @@ def run_rules_harness() -> None:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def run_diag_harness() -> None:
+    print("\n-- diag: live push, history query, stream selection --")
+    tmpdir = tempfile.mkdtemp(prefix="m20-diag-")
+    db_path = os.path.join(tmpdir, "tanktok.db")
+    seeded = sqlite3.connect(db_path)
+    try:
+        seeded.execute(
+            "CREATE TABLE events (id TEXT PRIMARY KEY, ts INTEGER, kind TEXT,"
+            " stream TEXT, user_id TEXT, user_name TEXT, detail TEXT,"
+            " outcome TEXT, reason TEXT)")
+        seeded.executemany(
+            "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                ("e1", 1000, "gift", "account-a", "12345", "Marcus",
+                 json.dumps({"text": "rose"}), "applied", ""),
+                ("e2", 2000, "gift", "account-a", "12345", "Marcus",
+                 json.dumps({"text": "lucky"}), "applied", ""),
+                ("e3", 1000, "chat", "account-a", "12345", "Marcus",
+                 json.dumps({"text": "hello"}), "none", ""),
+                ("e4", 3000, "gift", "account-b", "999", "Other",
+                 json.dumps({"text": "marcus fan"}), "applied", ""),
+                ("e5", 500, "like", "account-b", "12345", "Marcus",
+                 json.dumps({}), "ignored", ""),
+            ])
+        seeded.commit()
+    finally:
+        seeded.close()
+
+    previous = os.environ.get("TANKTOK_DB")
+    os.environ["TANKTOK_DB"] = db_path
+    harness = Harness(token=TOKEN, bridge_token=BRIDGE_TOKEN)
+    try:
+        op = harness.client("/game?op=" + TOKEN)
+        viewer = harness.client("/game")
+        bridge = harness.client("/game")
+        try:
+            bridge.send_json({"t": "auth", "role": "bridge",
+                              "token": BRIDGE_TOKEN})
+            reply = recv_json(bridge)
+            check("the diag harness gets an authenticated bridge socket",
+                  reply.get("ok") is True and reply.get("role") == "bridge",
+                  repr(reply))
+
+            # -- live event: operator yes, viewer and bridge no ------------
+            bridge.send_json({"t": "diag", "ev": {
+                "id": "live-1", "ts": 1000, "kind": "gift",
+                "stream": "account-a", "user": {"id": "12345", "name": "Marcus"},
+                "detail": {"gift": "rose"}, "outcome": "applied"}})
+            push = recv_diag(op, timeout=3.0)
+            check("a bridge diag frame is forwarded live to the operator",
+                  push is not None and push.get("ev", {}).get("id") == "live-1"
+                  and push.get("live") is True, repr(push))
+            check("the live diag push is not sent to a viewer",
+                  recv_diag(viewer, timeout=0.5) is None)
+            check("the live diag push is not sent back to the bridge",
+                  recv_text(bridge, timeout=0.4) is None)
+
+            # -- malformed frame: dropped, socket stays open ---------------
+            bridge.send_json({"t": "diag", "ev": "not-an-object"})
+            check("a malformed diag frame is counted and dropped",
+                  eventually(lambda: harness.server._diag_dropped >= 1),
+                  f"dropped={harness.server._diag_dropped}")
+            check("the malformed frame's contents never reach the log",
+                  "not-an-object" not in "\n".join(harness.logs))
+            bridge.send_json({"t": "diag", "ev": {
+                "id": "live-2", "ts": 1001, "kind": "chat",
+                "stream": "account-a", "user": {"id": "12345", "name": "Marcus"},
+                "detail": {"text": "hi"}, "outcome": "none"}})
+            push = recv_diag(op, timeout=3.0)
+            check("the bridge socket survives a malformed frame",
+                  push is not None and push.get("ev", {}).get("id") == "live-2",
+                  repr(push))
+
+            state = ask_state(op)
+            check("the state frame's diag tail carries the newest events",
+                  [ev.get("id") for ev in state.get("diag") or []] ==
+                  ["live-1", "live-2"], repr((state.get("diag") or [])[-2:]))
+            check("a viewer's state frame carries no diag tail",
+                  "diag" not in ask_state(viewer))
+            check("diag_stream reports the observed bridge account",
+                  any(item.get("stream") == "account-a" and item.get("count") == 2
+                      for item in (state.get("diag_stream") or {}).get("observed", [])),
+                  repr(state.get("diag_stream")))
+
+            # -- history query against the seeded sqlite -------------------
+            reply = diag_query(op, {"kinds": ["gift"], "user": "12345"}, "q1")
+            check("kinds and user filter the seeded history",
+                  reply.get("ok") is True and
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e2", "e1"]
+                  and reply.get("count") == 2 and reply.get("nextBefore") is None,
+                  repr(reply))
+
+            reply = diag_query(op, {"q": "MARCUS", "limit": 2}, "q2")
+            check("q matches user_name case-insensitively and limit caps the page",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e4", "e2"]
+                  and reply.get("nextBefore") == 2000, repr(reply))
+
+            reply = diag_query(op, {"q": "marcus", "limit": 2,
+                                    "before": 2000}, "q3")
+            check("nextBefore pages the older matches",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e3", "e1"]
+                  and reply.get("nextBefore") == 1000, repr(reply))
+
+            reply = diag_query(op, {"since": 1500}, "q4")
+            check("since bounds the history by ts",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e4", "e2"],
+                  repr(reply))
+
+            reply = diag_query(op, {"before": 2000}, "q5")
+            check("before bounds the history by ts",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e3", "e1", "e5"],
+                  repr(reply))
+
+            reply = diag_query(op, {"user": "999"}, "q6")
+            check("user matches user_id exactly",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e4"]
+                  and reply["events"][0]["user"]["name"] == "Other", repr(reply))
+
+            reply = diag_query(op, {"limit": 1}, "q7")
+            check("limit is honoured and nextBefore names the next page",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e4"]
+                  and reply.get("nextBefore") == 3000, repr(reply))
+
+            reply = diag_query(op, {"kinds": ["gift"], "q": "lucky"}, "q8")
+            check("q also matches the detail JSON text",
+                  [ev.get("id") for ev in reply.get("events") or []] == ["e2"],
+                  repr(reply))
+
+            reply = diag_query(op, {"limit": 9000}, "q9")
+            check("limit clamps to the 1..500 range",
+                  reply.get("ok") is True and len(reply.get("events") or []) == 5,
+                  repr(reply))
+
+            # -- missing database answers no-history -----------------------
+            keep = harness.server.diag_db
+            harness.server.diag_db = os.path.join(tmpdir, "absent.db")
+            try:
+                reply = diag_query(op, {}, "q10")
+            finally:
+                harness.server.diag_db = keep
+            check("a missing database answers no-history, not an exception",
+                  reply == {"t": "diag", "id": "q10", "ok": False,
+                            "reason": "no-history"}, repr(reply))
+
+            # -- a viewer may not query ------------------------------------
+            viewer.send_json({"t": "diag", "id": "vq"})
+            reply = recv_json(viewer)
+            check("a viewer's diag query is refused-auth",
+                  reply.get("ok") is False and reply.get("reason") == "refused-auth"
+                  and reply.get("cmd") == "diag", repr(reply))
+
+            # -- stream selection relays and is remembered -----------------
+            op.send_json({"t": "stream", "id": "account-b"})
+            relayed = recv_text(bridge, timeout=3.0)
+            check("an operator stream selection is relayed to the bridge",
+                  relayed == {"t": "stream", "id": "account-b"}, repr(relayed))
+            bridge.send_json({"t": "stream", "ok": True, "id": "account-b"})
+            answer = recv_stream(op, timeout=3.0)
+            check("the bridge's stream answer reaches the operator",
+                  answer == {"t": "stream", "ok": True, "id": "account-b"},
+                  repr(answer))
+            state = ask_state(op)
+            check("the selected stream is remembered in diag_stream",
+                  (state.get("diag_stream") or {}).get("id") == "account-b",
+                  repr(state.get("diag_stream")))
+            check("diag_stream keeps the other observed account",
+                  any(item.get("stream") == "account-a"
+                      for item in (state.get("diag_stream") or {}).get("observed", [])),
+                  repr(state.get("diag_stream")))
+
+            viewer.send_json({"t": "stream", "id": "account-a"})
+            reply = recv_json(viewer)
+            check("a viewer's stream selection is refused-auth",
+                  reply.get("ok") is False and reply.get("reason") == "refused-auth"
+                  and reply.get("cmd") == "stream", repr(reply))
+        finally:
+            op.close()
+            viewer.close()
+            bridge.close()
+    finally:
+        harness.stop()
+        if previous is None:
+            os.environ.pop("TANKTOK_DB", None)
+        else:
+            os.environ["TANKTOK_DB"] = previous
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def main() -> int:
     started = time.monotonic()
     ports: list[int] = []
@@ -973,6 +1228,7 @@ def main() -> int:
         ports.append(run_listing_harness())
         ports.append(run_seat_harness())
         run_rules_harness()
+        run_diag_harness()
         for port in ports:
             check(f"port {port} is closed after cleanup",
                   not port_listening(port))

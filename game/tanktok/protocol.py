@@ -84,6 +84,71 @@ MAX_DIM = 255
 MAX_COMMAND_CHARS = 64 * 1024
 MAX_DEPTH = 32
 
+# Diag events, bridge -> server -> operator console.  ``kind`` is what the
+# platform did; an unrecognised kind is still shown, as ``unknown``, because
+# hiding it would make the console lie about the traffic it saw.  ``outcome``
+# says what the bridge did with it; anything unrecognised reads ``none``.
+DIAG_KINDS = ("gift", "chat", "like", "follow", "join", "share", "subscribe",
+              "unknown")
+DIAG_OUTCOMES = ("applied", "ignored", "refused", "none")
+DIAG_RING = 2000              # events kept in memory
+DIAG_TAIL = 50                # newest events repeated in every state frame
+
+
+def _diag_text(value) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return ""
+
+
+def _diag_ms(value) -> int | None:
+    """A timestamp in integer milliseconds, or None when it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = int(value)
+    return value if value >= 0 else None
+
+
+def normalise_diag_event(raw) -> dict | None:
+    """One loosely-validated diag event, or None when ``raw`` is not an object.
+
+    The server never trusts the bridge's shape: every field is coerced or
+    defaulted here, so a later frame cannot raise and a state frame can never
+    carry a value the console has to defend against.
+    """
+    if not isinstance(raw, dict):
+        return None
+    kind = raw.get("kind")
+    if kind not in DIAG_KINDS:
+        kind = "unknown"
+    outcome = raw.get("outcome")
+    if outcome not in DIAG_OUTCOMES:
+        outcome = "none"
+    user = raw.get("user")
+    if not isinstance(user, dict):
+        user = {}
+    detail = raw.get("detail")
+    if not isinstance(detail, dict):
+        detail = {}
+    event = {
+        "id": raw.get("id") if isinstance(raw.get("id"), (str, int))
+              and not isinstance(raw.get("id"), bool) else "",
+        "ts": _diag_ms(raw.get("ts")),
+        "kind": kind,
+        "stream": _diag_text(raw.get("stream")),
+        "user": {"id": user.get("id") if isinstance(user.get("id"), (str, int))
+                 and not isinstance(user.get("id"), bool) else "",
+                 "name": _diag_text(user.get("name"))},
+        "detail": detail,
+        "outcome": outcome,
+        "reason": _diag_text(raw.get("reason")),
+    }
+    if event["ts"] is None:
+        event["ts"] = 0
+    return event
+
 
 def _nesting_too_deep(text: str) -> bool:
     """Depth of []/{} outside strings, without parsing."""
