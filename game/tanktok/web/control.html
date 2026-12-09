@@ -216,6 +216,54 @@
     border: 1px solid var(--b-mid); background: rgba(193, 106, 67, .14);
     color: var(--b-pale); padding: 4px 6px; margin: 3px 0 0; font-size: 10px;
   }
+
+  /* ---- activity + account: the bridge's read-back ----------------------- *
+     Rows are one flex line that wraps, never a fixed grid: at 390 px a long
+     chat line may take two lines but the page never scrolls sideways. */
+  #diag-activity, #diag-account { min-width: 0; }
+  .diag-list {
+    list-style: none; margin: 4px 0 0; padding: 2px 4px;
+    max-height: 340px; overflow-y: auto; overflow-x: hidden;
+    border: 1px solid var(--edge); background: var(--ground-deep);
+    font-size: 10px; line-height: 1.5;
+  }
+  .diag-row {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px;
+    min-width: 0; padding: 2px 3px; border-bottom: 1px solid var(--edge-soft);
+  }
+  .diag-row:last-child { border-bottom: 0; }
+  .diag-row:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+  .diag-row .t { flex: 0 0 auto; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .diag-row .chip {
+    flex: 0 0 auto; border: 1px solid var(--edge); padding: 0 4px;
+    font-size: 8px; letter-spacing: .1em; text-transform: uppercase; color: var(--dim);
+  }
+  .diag-row[data-kind="gift"] .chip { color: var(--gold); border-color: var(--gold); }
+  .diag-row[data-kind="chat"] .chip { color: var(--text); }
+  .diag-row[data-kind="like"] .chip { color: var(--heart); border-color: var(--heart); }
+  .diag-row[data-kind="follow"] .chip { color: var(--a); border-color: var(--a-mid); }
+  .diag-row[data-kind="other"] .chip { color: var(--faint); }
+  .diag-row .who { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--a-pale); font-weight: 700; }
+  .diag-row .detail { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; color: var(--dim); }
+  .diag-row .out { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; color: var(--faint); }
+  .diag-row[data-out="applied"] .out { color: var(--a-pale); }
+  .diag-row[data-out="ignored"] .out,
+  .diag-row[data-out="refused"] .out { color: var(--b-pale); }
+  .diag-row .copy { flex: 0 0 auto; margin-left: auto; padding: 0 4px; min-height: 18px; font-size: 8px; }
+  .stream-list { list-style: none; margin: 4px 0 0; padding: 0; }
+  .stream-row {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px;
+    min-width: 0; padding: 2px 4px; margin-bottom: 3px;
+    border: 1px solid var(--edge-soft); font-size: 10px;
+  }
+  .stream-row[data-active="true"] { border-color: var(--a-mid); }
+  .stream-row .sid { min-width: 0; overflow-wrap: anywhere; color: var(--text); }
+  .stream-row .snum { color: var(--gold); font-variant-numeric: tabular-nums; }
+  #diag-empty { margin: 4px 0 0; }
+  #diag-hist-form input[type="datetime-local"] { width: 150px; }
+  #diag-hist-wrap { margin-top: 6px; }
+  #diag-hist-wrap > summary { cursor: pointer; }
+  #acct-explain code { color: var(--gold); background: var(--ground-deep); padding: 0 3px; }
 </style>
 </head>
 <body data-link="down">
@@ -506,6 +554,91 @@
       </section>
     </div>
   </div>
+
+  <!-- 7. activity: what TikBox sent and what the game did with it.  The only
+       source is the server's diag path; until it exists the panel says so. -->
+  <section class="group" id="diag-activity" aria-labelledby="h-diag">
+    <div class="ghead">
+      <span class="eyebrow" id="h-diag">activity</span>
+      <span class="hint" id="diag-note" role="status" aria-live="polite">waiting for a frame…</span>
+      <span class="hint" id="diag-count">0 events since open</span>
+      <button type="button" id="diag-pause" aria-pressed="false">pause</button>
+    </div>
+    <div class="row" role="group" aria-label="kind filters">
+      <button type="button" class="tog" data-diag-kind="gift" aria-pressed="true"><span class="mk">●</span> gift</button>
+      <button type="button" class="tog" data-diag-kind="chat" aria-pressed="true"><span class="mk">●</span> chat</button>
+      <button type="button" class="tog" data-diag-kind="like" aria-pressed="true"><span class="mk">●</span> like</button>
+      <button type="button" class="tog" data-diag-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
+      <button type="button" class="tog" data-diag-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
+      <button type="button" class="tog" id="diag-problems" aria-pressed="false"><span class="mk">○</span> only problems</button>
+    </div>
+    <div class="row">
+      <label for="diag-text">find</label>
+      <input id="diag-text" class="wide" type="search" placeholder="user or detail" autocomplete="off" spellcheck="false">
+      <span class="hint" id="diag-coalesce" hidden></span>
+    </div>
+    <ul id="diag-live" class="diag-list" role="log" aria-live="polite" aria-relevant="additions" aria-label="newest events, newest first"></ul>
+    <p class="note small" id="diag-empty">no events yet</p>
+
+    <details id="diag-hist-wrap">
+      <summary class="eyebrow" id="h-diag-hist">history search</summary>
+      <form id="diag-hist-form">
+        <div class="row" role="group" aria-label="history kind filters">
+          <button type="button" class="tog" data-hist-kind="gift" aria-pressed="true"><span class="mk">●</span> gift</button>
+          <button type="button" class="tog" data-hist-kind="chat" aria-pressed="true"><span class="mk">●</span> chat</button>
+          <button type="button" class="tog" data-hist-kind="like" aria-pressed="true"><span class="mk">●</span> like</button>
+          <button type="button" class="tog" data-hist-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
+          <button type="button" class="tog" data-hist-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
+        </div>
+        <div class="row">
+          <label for="diag-h-user">user</label>
+          <input id="diag-h-user" type="text" placeholder="name or id" autocomplete="off" spellcheck="false" data-control>
+          <label for="diag-h-q">text</label>
+          <input id="diag-h-q" class="wide" type="search" placeholder="chat or gift text" autocomplete="off" spellcheck="false" data-control>
+        </div>
+        <div class="row">
+          <label for="diag-h-from">from</label>
+          <input id="diag-h-from" type="datetime-local" data-control>
+          <label for="diag-h-to">to</label>
+          <input id="diag-h-to" type="datetime-local" data-control>
+          <button type="submit" id="diag-hist-search" data-control>search</button>
+          <button type="button" id="diag-hist-older" disabled>load older</button>
+          <span class="hint">time range filters the loaded pages</span>
+        </div>
+      </form>
+      <p class="hint" id="diag-hist-note" role="status" aria-live="polite">no history yet</p>
+      <ul id="diag-hist" class="diag-list" aria-label="history results, newest first"></ul>
+      <div class="row">
+        <label for="diag-csv-scope">export</label>
+        <select id="diag-csv-scope">
+          <option value="live">live tail</option>
+          <option value="hist">history results</option>
+        </select>
+        <button type="button" id="diag-csv">export csv</button>
+        <span class="hint" id="diag-msg" role="status" aria-live="polite"></span>
+      </div>
+    </details>
+  </section>
+
+  <!-- 8. account: which row id the game reads from, and which ids are alive. -->
+  <section class="group" id="diag-account" aria-labelledby="h-acct">
+    <div class="ghead">
+      <span class="eyebrow" id="h-acct">tiktok account</span>
+      <span class="hint" id="acct-active">filter: *</span>
+    </div>
+    <p class="note small" id="acct-explain">
+      The game reads events from the row id selected here. The TikTok handle itself
+      is edited in TikBox settings; <code>*</code> means every account.
+    </p>
+    <div class="row">
+      <label for="acct-select">switch</label>
+      <select id="acct-select" data-control></select>
+      <input id="acct-id" type="text" placeholder="row id" autocomplete="off" spellcheck="false" data-control>
+      <button type="button" id="acct-apply" data-control>apply</button>
+      <span class="hint" id="acct-reply" role="status" aria-live="polite"></span>
+    </div>
+    <ul id="acct-streams" class="stream-list" aria-label="observed streams"></ul>
+  </section>
 </div>
 
 <script>
@@ -711,6 +844,13 @@
       $("gate").hidden = true;
       $("disconnect").hidden = false;
       $("token").value = "";
+      // A fresh socket may be a different server build: ask again whether it
+      // speaks diag instead of trusting the previous connection's answer.
+      // Reset before authenticate(), because the auth reply can bring the
+      // first state frame in the same tick.
+      diag.supported = null;
+      renderDiagNote();
+      renderDiagAccount();
       authenticate();
       syncEnabled();
     };
@@ -761,6 +901,8 @@
     var rulesOk = ok && state.rulesSupported === true;
     var rl = document.querySelectorAll("#rules-sec [data-control]");
     for (var j = 0; j < rl.length; j++) { rl[j].disabled = !rulesOk; }
+    // History paging depends on both the socket and a cursor from the server.
+    $("diag-hist-older").disabled = !ok || diag.histBefore == null || diag.histBusy;
     if (rulesOk && editorRules && editorRules.length >= RULES_MAX) {
       $("rules-add").disabled = true;
     }
@@ -802,10 +944,550 @@
     delete pending[cmd];
   }
 
+  /* --------------------------------------------------------------- diag --
+     The bridge's read-back.  Every row shown here came from the server: a
+     live push, a state frame or a history page.  Nothing is invented, so a
+     server that does not send diagnostics leaves the panels saying exactly
+     that instead of looking as if nothing ever happened.
+
+     The live tail keeps 600 raw events and draws the newest 300 rows.  At
+     burst rates likes are folded into one "+N likes" line and the UI says
+     it is coalescing, so 500 likes/s cannot become 500 DOM rows. */
+  var DIAG_ROWS = 300;
+  var DIAG_BUFFER = 600;
+  var diag = {
+    events: [],          // newest first, raw
+    byId: Object.create(null),
+    liveCount: 0,        // pushes since the panel opened (seed pages excluded)
+    supported: null,     // null = no frame seen, true/false = server answer
+    paused: false,
+    pauseMark: 0,
+    kinds: { gift: true, chat: true, like: true, follow: true, other: true },
+    problems: false,
+    text: "",
+    likeTimes: [],
+    hist: [],
+    histBefore: null,
+    histId: 0,
+    histBusy: false,
+    histAppend: false,
+    histNote: "no history yet",
+    stream: { id: "*", observed: [], pending: null, refused: null, sel: null },
+    timer: null
+  };
+
+  function diagTs(ev) {
+    var t = Number(ev && ev.ts);
+    if (!isFinite(t)) { return NaN; }
+    // The contract says ms.  A seconds value is tolerated so a bridge that
+    // forgets the scale still draws a readable time instead of 1970.
+    return t < 1e12 ? t * 1000 : t;
+  }
+  function diagTime(ev) {
+    var t = diagTs(ev);
+    if (!isFinite(t)) { return "--:--:--"; }
+    return new Date(t).toTimeString().slice(0, 8);
+  }
+  function diagKind(k) {
+    if (k === "gift" || k === "chat" || k === "like" || k === "follow") { return k; }
+    return "other";
+  }
+  function diagUser(ev) {
+    var u = (ev && ev.user) || {};
+    var id = u.id == null ? "" : String(u.id);
+    var name = u.name == null || u.name === "" ? (id || "?") : String(u.name);
+    return { id: id, name: name };
+  }
+  function diagDetail(ev) {
+    var d = (ev && ev.detail) || {};
+    if (ev.kind === "gift") {
+      var rep = Number(d.repeat) || 1;
+      var parts = [String(d.gift == null ? "gift" : d.gift) + (rep > 1 ? " \u00d7" + rep : "")];
+      if (d.coins != null) { parts.push(Number(d.coins) + " coins"); }
+      if (d.diamonds != null) { parts.push(Number(d.diamonds) + " diamonds"); }
+      return parts.join(" \u00b7 ");
+    }
+    if (ev.kind === "chat") { return String(d.text == null ? "" : d.text); }
+    if (ev.kind === "like") { return "+" + (Number(d.count) || 1) + " likes"; }
+    if (ev.kind === "follow") { return "followed"; }
+    if (ev.kind === "join") { return "joined"; }
+    if (ev.kind === "share") { return "shared"; }
+    if (ev.kind === "subscribe") { return "subscribed"; }
+    return ev.kind ? String(ev.kind) : "event";
+  }
+  /* Outcome in the server's own words, never a bare token.  An applied event
+     can carry a reason too ("seated, +1 turn"); when it does, that is the
+     whole sentence. */
+  function diagOutcome(ev) {
+    var o = ev && ev.outcome;
+    if (!o || o === "none") { return "\u2014"; }
+    var r = ev.reason == null ? "" : String(ev.reason);
+    if (o === "ignored") { return "ignored \u2014 " + (r || "not applied"); }
+    if (o === "refused") { return "refused \u2014 " + (r || "no reason given"); }
+    return r || "applied";
+  }
+  function diagMatches(ev) {
+    if (!ev) { return false; }
+    if (!diag.kinds[diagKind(ev.kind)]) { return false; }
+    if (diag.problems && ev.outcome !== "ignored" && ev.outcome !== "refused") { return false; }
+    var q = diag.text.trim().toLowerCase();
+    if (q) {
+      var u = diagUser(ev);
+      var hay = (u.name + " " + u.id + " " + diagDetail(ev)).toLowerCase();
+      if (hay.indexOf(q) < 0) { return false; }
+    }
+    return true;
+  }
+  function diagLikeRate() {
+    var now = Date.now();
+    var n = 0;
+    for (var i = diag.likeTimes.length - 1; i >= 0; i--) {
+      if (now - diag.likeTimes[i] > 1000) { break; }
+      n++;
+    }
+    return n;
+  }
+  function diagCopy(text, btn) {
+    var done = function () {
+      var old = btn.textContent;
+      btn.textContent = "copied";
+      setTimeout(function () { btn.textContent = old; }, 1200);
+    };
+    var fallback = function () {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); done(); } catch (e) { /* nothing else to try */ }
+      document.body.removeChild(ta);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  }
+  function diagRow(ev, group) {
+    var li = document.createElement("li");
+    li.className = "diag-row";
+    li.setAttribute("data-kind", diagKind(ev.kind));
+    li.setAttribute("data-out", ev.outcome || "none");
+    li.tabIndex = 0;
+    var u = diagUser(ev);
+    li.title = "user id: " + (u.id || "?");
+
+    var t = document.createElement("span");
+    t.className = "t";
+    t.textContent = diagTime(ev);
+    li.appendChild(t);
+
+    var chip = document.createElement("span");
+    chip.className = "chip";
+    chip.textContent = diagKind(ev.kind);
+    li.appendChild(chip);
+
+    var who = document.createElement("span");
+    who.className = "who";
+    who.textContent = u.name;
+    li.appendChild(who);
+
+    var det = document.createElement("span");
+    det.className = "detail";
+    det.textContent = group ? "+" + group.count + " likes" : diagDetail(ev);
+    li.appendChild(det);
+
+    var out = document.createElement("span");
+    out.className = "out";
+    out.textContent = diagOutcome(ev);
+    li.appendChild(out);
+
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "copy";
+    copy.textContent = "copy";
+    copy.setAttribute("data-ev", ev.id == null ? "" : String(ev.id));
+    copy.setAttribute("aria-label", "copy event as JSON");
+    li.appendChild(copy);
+    return li;
+  }
+  function diagFill(listEl, events, opts) {
+    opts = opts || {};
+    // Rebuilding the list resets its scroll position and replaces every node,
+    // which would also swallow a click that landed between measure and press.
+    // The signature makes an unchanged tail a no-op.
+    if (opts.sig && listEl.__sig === opts.sig) { return listEl.__shown || 0; }
+    var burst = opts.coalesce === true;
+    var rows = [];
+    var i;
+    if (burst) {
+      var cur = null;
+      for (i = 0; i < events.length; i++) {
+        var ev = events[i];
+        if (diagKind(ev.kind) === "like") {
+          var u = diagUser(ev);
+          if (cur && cur.uid === u.id && Math.abs(diagTs(cur.latest) - diagTs(ev)) <= 1000) {
+            cur.count += Number(ev.detail && ev.detail.count) || 1;
+            continue;
+          }
+          cur = { uid: u.id, count: Number(ev.detail && ev.detail.count) || 1, latest: ev };
+          rows.push({ ev: ev, group: cur });
+        } else {
+          cur = null;
+          rows.push({ ev: ev, group: null });
+        }
+      }
+    } else {
+      for (i = 0; i < events.length; i++) { rows.push({ ev: events[i], group: null }); }
+    }
+    rows = rows.slice(0, DIAG_ROWS);
+    var frag = document.createDocumentFragment();
+    for (i = 0; i < rows.length; i++) {
+      frag.appendChild(diagRow(rows[i].ev, rows[i].group));
+    }
+    listEl.textContent = "";
+    listEl.appendChild(frag);
+    if (opts.sig) { listEl.__sig = opts.sig; }
+    listEl.__shown = rows.length;
+    return rows.length;
+  }
+  function renderDiagNote() {
+    var el = $("diag-note");
+    if (diag.supported === false) {
+      el.textContent = "server does not send diagnostics yet";
+      return;
+    }
+    if (diag.supported === null) { el.textContent = "waiting for a frame\u2026"; return; }
+    if (diag.paused) {
+      var held = diag.liveCount - diag.pauseMark;
+      el.textContent = "paused \u00b7 buffering" +
+        (held > 0 ? " \u00b7 " + held + " events" : "");
+      return;
+    }
+    el.textContent = "live";
+  }
+  function renderDiagLive() {
+    if (diag.paused) { renderDiagNote(); return; }
+    var events = diag.events.filter(diagMatches);
+    var burst = diagLikeRate() > 20;
+    var sig = [
+      events.length,
+      events.length ? events[0].id : "-",
+      events.length ? events[events.length - 1].id : "-",
+      burst ? "b" : "-",
+      diag.text, diag.problems ? "p" : "-",
+      diag.kinds.gift, diag.kinds.chat, diag.kinds.like, diag.kinds.follow, diag.kinds.other
+    ].join("|");
+    var shown = diagFill($("diag-live"), events, { coalesce: burst, sig: sig });
+    var note = $("diag-coalesce");
+    if (burst) {
+      note.hidden = false;
+      note.textContent = "coalescing likes \u2014 ~" + diagLikeRate() + "/s";
+    } else {
+      note.hidden = true;
+      note.textContent = "";
+    }
+    $("diag-empty").hidden = shown > 0;
+    $("diag-empty").textContent = diag.events.length
+      ? "no events match these filters"
+      : "no events yet";
+    $("diag-count").textContent = diag.liveCount + " events since open";
+    renderDiagNote();
+  }
+  function diagRender() {
+    if (diag.timer) { return; }
+    diag.timer = setTimeout(function () {
+      diag.timer = null;
+      renderDiagLive();
+    }, 200);
+  }
+  function diagIngest(ev, live) {
+    if (!ev || ev.id == null) { return false; }
+    var id = String(ev.id);
+    if (diag.byId[id]) { return false; }
+    diag.byId[id] = ev;
+    diag.events.unshift(ev);
+    if (diag.events.length > DIAG_BUFFER) {
+      var gone = diag.events.splice(DIAG_BUFFER);
+      for (var i = 0; i < gone.length; i++) {
+        var gid = gone[i] && gone[i].id == null ? null : String(gone[i].id);
+        if (gid && diag.byId[gid] === gone[i]) { delete diag.byId[gid]; }
+      }
+    }
+    if (live) {
+      diag.liveCount += 1;
+      if (diagKind(ev.kind) === "like") {
+        diag.likeTimes.push(Date.now());
+        if (diag.likeTimes.length > 400) { diag.likeTimes.splice(0, 200); }
+      }
+      $("diag-count").textContent = diag.liveCount + " events since open";
+    }
+    return true;
+  }
+  function diagSeed(list, stream) {
+    if (Array.isArray(list)) {
+      var evs = list.slice().sort(function (a, b) { return diagTs(b) - diagTs(a); });
+      for (var i = 0; i < evs.length; i++) { diagIngest(evs[i], false); }
+    }
+    if (stream && typeof stream === "object") {
+      if (stream.id != null) {
+        var sid = String(stream.id);
+        // A state frame must not pre-empt a switch still in flight, and it must
+        // not resurrect an id the bridge refused: while a selection is pending
+        // or refused, the id this console holds stays put.
+        if (diag.stream.pending == null && sid !== diag.stream.refused) {
+          diag.stream.id = sid;
+        }
+      }
+      if (Array.isArray(stream.observed)) {
+        diag.stream.observed = stream.observed.filter(function (o) {
+          return o && o.stream != null;
+        });
+      }
+      renderDiagAccount();
+    }
+    diagRender();
+  }
+  function diagQueryReply(msg) {
+    var id = msg.id == null ? "" : String(msg.id);
+    if (id !== String(diag.histId)) { return; }
+    diag.histBusy = false;
+    if (!msg.ok) {
+      diag.hist = [];
+      diag.histBefore = null;
+      diag.histNote = msg.reason === "no-history" ? "no history yet"
+        : "history error \u2014 " + (msg.reason || "no reason given");
+      renderDiagHist();
+      return;
+    }
+    var evs = Array.isArray(msg.events) ? msg.events : [];
+    if (!diag.histAppend) { diag.hist = []; }
+    var seen = Object.create(null);
+    for (var j = 0; j < diag.hist.length; j++) {
+      if (diag.hist[j] && diag.hist[j].id != null) { seen[String(diag.hist[j].id)] = true; }
+    }
+    for (var i = 0; i < evs.length; i++) {
+      var ev = evs[i];
+      if (!ev || ev.id == null) { continue; }
+      var eid = String(ev.id);
+      if (seen[eid]) { continue; }
+      seen[eid] = true;
+      diag.byId[eid] = ev;
+      diag.hist.push(ev);
+    }
+    diag.histBefore = msg.nextBefore == null ? null : msg.nextBefore;
+    diag.histNote = "page of " + (Number(msg.count) || evs.length) +
+      " \u00b7 " + diag.hist.length + " shown";
+    renderDiagHist();
+  }
+  function diagHistRange(ev) {
+    var from = $("diag-h-from").value;
+    var to = $("diag-h-to").value;
+    var t = diagTs(ev);
+    if (from) {
+      var f = Date.parse(from);
+      if (!isNaN(f) && t < f) { return false; }
+    }
+    if (to) {
+      var e = Date.parse(to);
+      if (!isNaN(e) && t > e + 59999) { return false; }
+    }
+    return true;
+  }
+  function renderDiagHist() {
+    var events = diag.hist.filter(diagHistRange);
+    var sig = [
+      events.length,
+      events.length ? events[0].id : "-",
+      events.length ? events[events.length - 1].id : "-",
+      $("diag-h-from").value, $("diag-h-to").value
+    ].join("|");
+    var shown = diagFill($("diag-hist"), events, { sig: sig });
+    $("diag-hist-note").textContent = diag.histNote;
+    $("diag-hist-older").disabled = !canOperate() || diag.histBefore == null || diag.histBusy;
+    if (diag.hist.length && !shown) {
+      $("diag-hist-note").textContent = diag.histNote + " \u00b7 none in range";
+    }
+  }
+  function diagHistKinds() {
+    var map = {
+      gift: ["gift"], chat: ["chat"], like: ["like"], follow: ["follow"],
+      other: ["join", "share", "subscribe", "unknown"]
+    };
+    var out = [];
+    var all = true;
+    var btns = document.querySelectorAll("[data-hist-kind]");
+    for (var i = 0; i < btns.length; i++) {
+      var kind = btns[i].getAttribute("data-hist-kind");
+      if (btns[i].getAttribute("aria-pressed") !== "true") { all = false; continue; }
+      out = out.concat(map[kind] || []);
+    }
+    // Every chip on means "no kind filter", which is smaller on the wire.
+    return all ? [] : out;
+  }
+  function diagRunHistory(older) {
+    if (!diag.supported) {
+      diag.histNote = "server does not send diagnostics yet";
+      renderDiagHist();
+      return;
+    }
+    if (older && diag.histBefore == null) { return; }
+    if (older && diag.histBusy) { return; }
+    diag.histId += 1;
+    diag.histAppend = !!older;
+    diag.histBusy = true;
+    if (!older) {
+      diag.hist = [];
+      diag.histBefore = null;
+    }
+    $("diag-hist-older").disabled = true;
+    var payload = { t: "diag", id: String(diag.histId), limit: 200 };
+    if (older) { payload.before = diag.histBefore; }
+    var kinds = diagHistKinds();
+    if (kinds.length) { payload.kinds = kinds; }
+    var user = $("diag-h-user").value.trim();
+    if (user) { payload.user = user; }
+    var q = $("diag-h-q").value.trim();
+    if (q) { payload.q = q; }
+    if (!send(payload)) {
+      diag.histBusy = false;
+      return;
+    }
+    $("diag-hist-note").textContent = "searching\u2026";
+  }
+  function csvCell(v) {
+    var s = v == null ? "" : String(v);
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  function diagCsv(events) {
+    var lines = ["ts_iso,kind,stream,user_id,user_name,detail,outcome,reason"];
+    for (var i = 0; i < events.length; i++) {
+      var ev = events[i];
+      var u = diagUser(ev);
+      var t = diagTs(ev);
+      lines.push([
+        isFinite(t) ? new Date(t).toISOString() : "",
+        ev.kind == null ? "" : ev.kind,
+        ev.stream == null ? "" : ev.stream,
+        u.id,
+        u.name,
+        diagDetail(ev),
+        ev.outcome == null ? "" : ev.outcome,
+        ev.reason == null ? "" : ev.reason
+      ].map(csvCell).join(","));
+    }
+    return lines.join("\r\n") + "\r\n";
+  }
+  function diagStreamIds() {
+    var ids = [];
+    var seen = Object.create(null);
+    var add = function (v) {
+      var s = String(v);
+      if (!seen[s]) { seen[s] = true; ids.push(s); }
+    };
+    add(diag.stream.id == null ? "*" : diag.stream.id);
+    add("*");
+    var obs = diag.stream.observed || [];
+    for (var i = 0; i < obs.length; i++) { add(obs[i].stream); }
+    return ids;
+  }
+  function renderDiagAccount() {
+    var active = String(diag.stream.id == null ? "*" : diag.stream.id);
+    $("acct-active").textContent = "filter: " + active;
+    var ids = diagStreamIds();
+    var sel = $("acct-select");
+    // The picker follows what the operator last chose, so a 4 Hz frame cannot
+    // reset it between "change" and "apply".  With no choice yet it follows
+    // the active filter.
+    var want = diag.stream.sel == null ? active : diag.stream.sel;
+    sel.textContent = "";
+    for (var i = 0; i < ids.length; i++) {
+      var opt = document.createElement("option");
+      opt.value = ids[i];
+      opt.textContent = ids[i] +
+        (ids.length === 1 || ids[i] === active ? " (active)" : "");
+      sel.appendChild(opt);
+    }
+    sel.value = ids.indexOf(want) >= 0 ? want : active;
+
+    var list = $("acct-streams");
+    list.textContent = "";
+    var obs = diag.stream.observed || [];
+    for (var j = 0; j < obs.length; j++) {
+      var o = obs[j];
+      var li = document.createElement("li");
+      li.className = "stream-row";
+      li.setAttribute("data-active", String(o.stream) === active ? "true" : "false");
+      var sid = document.createElement("span");
+      sid.className = "sid";
+      sid.textContent = String(o.stream);
+      li.appendChild(sid);
+      if (String(o.stream) === active) {
+        var tag = document.createElement("span");
+        tag.className = "hint";
+        tag.textContent = "active";
+        li.appendChild(tag);
+      }
+      var num = document.createElement("span");
+      num.className = "snum";
+      num.textContent = (Number(o.count) || 0) + " events" +
+        (o.lastTs == null ? "" : " \u00b7 newest " + diagTime({ ts: o.lastTs }));
+      li.appendChild(num);
+      list.appendChild(li);
+    }
+    if (!obs.length) {
+      var none = document.createElement("li");
+      none.className = "hint";
+      none.textContent = diag.supported === false
+        ? "server does not send diagnostics yet"
+        : "no streams observed yet";
+      list.appendChild(none);
+    }
+  }
+  function acctSay(text, problem) {
+    var el = $("acct-reply");
+    el.textContent = text;
+    el.style.color = problem ? "var(--b-pale)" : "";
+  }
+  function diagStreamReply(msg) {
+    diag.stream.pending = null;
+    if (msg.ok) {
+      diag.stream.refused = null;
+      diag.stream.sel = null;
+      diag.stream.id = msg.id == null ? "*" : String(msg.id);
+      $("acct-id").value = "";
+      acctSay("now reading " + diag.stream.id);
+    } else {
+      diag.stream.refused = msg.id == null ? null : String(msg.id);
+      diag.stream.sel = diag.stream.id;   // the refused id never becomes the selection
+      acctSay("refused \u2014 " + (msg.reason || "no reason given") +
+        " \u00b7 keeping " + String(diag.stream.id), true);
+    }
+    renderDiagAccount();
+  }
+  function diagLivePush(ev) {
+    diag.supported = true;
+    if (diagIngest(ev, true)) {
+      if (diag.paused) { renderDiagNote(); } else { diagRender(); }
+    }
+  }
+
   function onText(raw) {
     var msg;
     try { msg = JSON.parse(raw); } catch (e) { return; }
-    if (!msg || typeof msg.ok !== "boolean") { return; }
+    if (!msg || typeof msg !== "object") { return; }
+    // Diagnostics are a read-back channel, not commands: they never raise the
+    // command alert and they carry no "cmd".  A live push has no "ok", so it
+    // must be answered before the command check below.
+    if (msg.t === "diag") {
+      if (msg.live) { diagLivePush(msg.ev); return; }
+      if (typeof msg.ok === "boolean") { diagQueryReply(msg); return; }
+      return;
+    }
+    if (msg.t === "stream" && typeof msg.ok === "boolean") { diagStreamReply(msg); return; }
+    if (typeof msg.ok !== "boolean") { return; }
 
     // A rules reply is answered by the rules section alone: it is never a
     // command refusal, so it must not land in the global alert or the pending
@@ -870,6 +1552,21 @@
     var s;
     try { s = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) { return; }
     if (!s) { return; }
+
+    // A state frame without either diag key is a server that has not grown the
+    // diag path: the panels say so rather than pretending the tail is empty.
+    // The check stays on the first frame so a later deploy that starts sending
+    // the keys flips it on.
+    if ("diag" in s || "diag_stream" in s) {
+      diag.supported = true;
+      diagSeed(s.diag, s.diag_stream);
+    } else if (diag.supported === null) {
+      diag.supported = false;
+      renderDiagNote();
+      renderDiagAccount();
+    } else if (diag.supported === false) {
+      renderDiagNote();
+    }
 
     state.phase = typeof s.phase === "string" ? s.phase : "";
     state.round = s.round;
@@ -1602,8 +2299,118 @@
     }
   }, 700);
 
+  /* ---- activity panel wiring: all local except the two server calls ------ */
+  $("diag-pause").addEventListener("click", function () {
+    diag.paused = !diag.paused;
+    if (diag.paused) { diag.pauseMark = diag.liveCount; }
+    var btn = $("diag-pause");
+    btn.setAttribute("aria-pressed", diag.paused ? "true" : "false");
+    btn.textContent = diag.paused ? "resume" : "pause";
+    // The buffer already holds everything that arrived while paused, so a
+    // resume redraws the tail with no gap and no replayed duplicate.
+    renderDiagLive();
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll("[data-diag-kind]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var kind = btn.getAttribute("data-diag-kind");
+      diag.kinds[kind] = !diag.kinds[kind];
+      btn.setAttribute("aria-pressed", diag.kinds[kind] ? "true" : "false");
+      btn.querySelector(".mk").textContent = diag.kinds[kind] ? "\u25cf" : "\u25cb";
+      renderDiagLive();
+    });
+  });
+
+  $("diag-problems").addEventListener("click", function () {
+    diag.problems = !diag.problems;
+    var btn = $("diag-problems");
+    btn.setAttribute("aria-pressed", diag.problems ? "true" : "false");
+    btn.querySelector(".mk").textContent = diag.problems ? "\u25cf" : "\u25cb";
+    renderDiagLive();
+  });
+
+  $("diag-text").addEventListener("input", function () {
+    diag.text = $("diag-text").value || "";
+    renderDiagLive();
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll("[data-hist-kind]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var on = btn.getAttribute("aria-pressed") !== "true";
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      btn.querySelector(".mk").textContent = on ? "\u25cf" : "\u25cb";
+    });
+  });
+
+  $("diag-hist-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    diagRunHistory(false);
+  });
+  $("diag-hist-older").addEventListener("click", function () { diagRunHistory(true); });
+
+  $("diag-csv").addEventListener("click", function () {
+    var scope = $("diag-csv-scope").value;
+    var events = scope === "hist"
+      ? diag.hist.filter(diagHistRange)
+      : diag.events.filter(diagMatches);
+    if (!events.length) {
+      $("diag-msg").textContent = "nothing to export";
+      return;
+    }
+    var blob = new Blob([diagCsv(events)], { type: "text/csv;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "diag-" + scope + "-" + Date.now() + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    $("diag-msg").textContent = "exported " + events.length + " events";
+  });
+
+  function diagRowEvent(btn) {
+    var id = btn.getAttribute("data-ev");
+    return id ? diag.byId[id] : null;
+  }
+  Array.prototype.forEach.call([$("diag-live"), $("diag-hist")], function (list) {
+    list.addEventListener("click", function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest("button.copy") : null;
+      if (!btn) { return; }
+      var row = diagRowEvent(btn);
+      if (row) { diagCopy(JSON.stringify(row), btn); }
+    });
+    list.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter" && ev.key !== " ") { return; }
+      var row = ev.target && ev.target.classList && ev.target.classList.contains("diag-row")
+        ? ev.target : null;
+      if (!row) { return; }
+      ev.preventDefault();
+      var btn = row.querySelector("button.copy");
+      var rec = btn ? diagRowEvent(btn) : null;
+      if (rec && btn) { diagCopy(JSON.stringify(rec), btn); }
+    });
+  });
+
+  $("acct-apply").addEventListener("click", function () {
+    var raw = $("acct-id").value.trim();
+    var id = raw || $("acct-select").value;
+    if (!id) { acctSay("choose or type a row id", true); return; }
+    if (!send({ t: "stream", id: id })) { acctSay("not sent \u2014 see the alert", true); return; }
+    diag.stream.pending = String(id);
+    acctSay("asking the game for " + id + "\u2026");
+  });
+  $("acct-select").addEventListener("change", function () {
+    // Choosing in the list fills the free-text field so Apply is unambiguous.
+    diag.stream.sel = $("acct-select").value;
+    $("acct-id").value = $("acct-select").value;
+  });
+
   // Tab order follows the DOM, so every control is reached before the log.
   syncEnabled();
+  renderDiagNote();
+  renderDiagAccount();
+  renderDiagLive();
   $("gate").hidden = true;
   connect();
   // With ?op= the credential is already here; otherwise ask the server what it
