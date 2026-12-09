@@ -6,11 +6,18 @@ code wins and the difference is reported, not hidden here.
 
 ## 1. Getting in
 
-Open `https://tanktok.therealalexv.com/control`.
+Open `https://tanktok.vaninollc.com/control`.
 
-The page is behind Google login through `auth.therealalexv.com`. Only the
-emails in `/opt/oauth2-proxy/allowed.txt` are admitted (three today); any other
-account sees `403`, which is the expected answer, not a bug.
+The page is behind Google login through `auth.vaninollc.com`, the shared
+oauth2-proxy. Only the emails in `/opt/oauth2-proxy/allowed.txt` are admitted
+(three today); any other account sees `403`, which is the expected answer, not
+a bug.
+
+The legacy host `tanktok.therealalexv.com` still serves every public path, but
+its `/control` is a single `301` to `tanktok.vaninollc.com/control`. That is
+deliberate: the proxy session cookie is `Domain=vaninollc.com`, so the browser
+never sends it to the other domain, and a login gate there could only bounce
+between Google and the redirect forever. Bookmark the canonical URL.
 
 After sign-in the page lists the available session. There is one, because one
 game process serves one match. Click it to connect.
@@ -154,9 +161,11 @@ stage. It restarts only those two units. The repo's installer at this commit
 does not create backups or the `/root/tanktok-backups/` tree; UTC-stamped
 backups are an operator step, not an installer step.
 
-The public hostname is `tanktok.therealalexv.com`; copy it from the vhost,
-never type it from memory. nginx on web01 gates only `/control`; these paths
-must stay public or the OBS panes break:
+The public hostname is `tanktok.vaninollc.com`; copy it from the vhost, never
+type it from memory. `tanktok.therealalexv.com` remains a public alias for the
+same origin, but its `/control` only redirects to the canonical host. nginx on
+web01 gates only `/control`, and only on the canonical name; these paths must
+stay public on both names or the OBS panes break:
 
 `/`, `/game`, `/turn`, `/roster`, `/shells`, `/rules`, `/renderer.js`,
 `/overlay.css`, `/overlay.js`, `/m/`.

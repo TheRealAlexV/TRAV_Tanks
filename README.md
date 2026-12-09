@@ -8,8 +8,9 @@ turns with gifts or likes, then aim, set power and fire through chat. The
 operator can switch the canvas to a portrait render mode that sends only the
 battlefield (`120x27`, `720x324`) with no text, for panes drawn around it.
 
-Everything is named **tanktok**: the domain `tanktok.therealalexv.com`, the
-CT, the systemd units and the repo.
+Everything is named **tanktok**: the domain `tanktok.vaninollc.com` (with
+`tanktok.therealalexv.com` kept as a public alias), the CT, the systemd units
+and the repo.
 
 ## Upstream and the vendored patch
 
@@ -224,8 +225,11 @@ What the numbers settled, each measured after the fix:
 | `tanktok-game.service` | `python3 -m tanktok --host 0.0.0.0 --port 8090 --mode two` | `8090/tcp` |
 | `tanktok-bridge.service` | `node index.mjs` | nothing (outbound only) |
 
-nginx on `web01` terminates TLS for `tanktok.therealalexv.com` and proxies to
-`<CT>:8090`. The bridge dials TikBox and the game socket. Secrets live in
+nginx on `web01` terminates TLS for two names on one origin:
+`tanktok.vaninollc.com` (canonical; `/control` is gated) and
+`tanktok.therealalexv.com` (public alias; its `/control` is a `301` to the
+canonical host). Both proxy to `<CT>:8090`. The bridge dials TikBox and the
+game socket. Secrets live in
 `/etc/tanktok/game.env` and `/etc/tanktok/bridge.env`; see
 `deploy/install.sh`. To read the operator token on the CT:
 
@@ -243,7 +247,7 @@ before running it; that step is on the operator, not the installer.
 - **`PLAN.md` status was stale.** The status line said "Nothing is built"
   while the game, bridge, deploy units and tests are all in the tree and
   deployed. It now points at this README and the control API doc.
-- **nginx config targets nginx 1.22.** `deploy/nginx-tanktok.conf:46-48` uses
+- **nginx config targets nginx 1.22.** `deploy/nginx-tanktok.conf:70` uses
   `listen 443 ssl http2;`, which 1.22 accepts. nginx 1.25.1+ deprecates it in
   favour of `listen 443 ssl;` plus `http2 on;`. Revisit before upgrading web01.
 - **The economy lives in the bridge, not the game.** `seat`, `kick`, `credits`,

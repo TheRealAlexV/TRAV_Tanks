@@ -76,6 +76,15 @@ proxy_set_header X-Auth-Request-User  $auth_user;
 it. The application cannot tell a proxy-set header from a forged one, so this
 stripping is the vhost's job, not a check the app can perform.
 
+On web01 that gate lives in the `tanktok.vaninollc.com` server block (vhost
+file `/etc/nginx/sites-available/tanktok-vhosts`, no `.conf` suffix).
+`tanktok.therealalexv.com` serves the same origin and the same public paths,
+but its `location = /control` is a single `301` to the canonical host and has
+no `auth_request` at all. That asymmetry is required, not an omission: the
+shared oauth2-proxy session cookie is `Domain=vaninollc.com`, so a browser on
+the legacy name never sends it and a login gate there can only loop between
+Google and the redirect.
+
 The token paths are independent of this gate and keep working with no header
 and no browser session: `?op=<token>` on the upgrade and
 `{"t":"auth","token":"<operator token>"}` both authenticate automation.

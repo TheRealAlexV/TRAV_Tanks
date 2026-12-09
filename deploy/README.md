@@ -6,7 +6,7 @@
 |---|---|---|
 | LXC `tanktok` (Ubuntu 24.04) | `tanktok-game` — Python 3, stdlib only. Static pages **and** the `/game` WebSocket from one port. | `8090/tcp` (the only inbound port on the CT) |
 | LXC `tanktok` | `tanktok-bridge` — Node ≥ 22.5. Talks to TikBox and to the game. Listens on **nothing**. | none (outbound only) |
-| `web01` | nginx `tanktok.therealalexv.com` → `<CT>:8090`, TLS terminated there | `443/tcp` |
+| `web01` | nginx, one file serving `tanktok.vaninollc.com` (gated `/control`) and `tanktok.therealalexv.com` (`/control` is a 301) → `<CT>:8090`, TLS terminated there | `443/tcp` |
 | `CT 146` | TikBox ingest (unchanged) | `443` |
 
 The two ports that matter: **8090** on the CT (game, proxied) and **443** on web01 (public). The bridge publishes none.
@@ -113,26 +113,27 @@ test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/control)" =
 Six 200s, and the last line prints `/control 200`. Then from any machine, after the vhost is live:
 
 ```bash
-for p in /game /turn /roster /shells /rules /control /healthz; do
-  printf '%-9s %s\n' "$p" "$(curl -s -o /dev/null -w '%{http_code}' https://tanktok.therealalexv.com$p)"
+for p in /game /turn /roster /shells /rules /healthz; do
+  printf '%-9s %s\n' "$p" "$(curl -s -o /dev/null -w '%{http_code}' https://tanktok.vaninollc.com$p)"
 done
-test "$(curl -s -o /dev/null -w '%{http_code}' https://tanktok.therealalexv.com/control)" = 200 && echo "external /control 200"
+test "$(curl -s -o /dev/null -w '%{http_code}' https://tanktok.vaninollc.com/control)" = 302 && echo "canonical /control -> login (302)"
+test "$(curl -s -o /dev/null -w '%{http_code}' https://tanktok.therealalexv.com/control)" = 301 && echo "legacy /control 301 -> canonical"
 ```
 
 `/healthz` proxies the game's `/`, which is a real route (`wsserver.py:46`), so a probe cannot hit a missing path. A 502 means the game is down or bound to loopback only; check `systemctl status tanktok-game`.
 
 ## The one manual step on web01
 
-`deploy/nginx-tanktok.conf` is never installed by `install.sh`. It already carries the live upstream (`10.100.0.44:8090`, CT 147) and the web01 TLS include, so copy it across unchanged, then:
+`deploy/nginx-tanktok.conf` is never installed by `install.sh`. It already carries the live upstream (`10.100.0.44:8090`, CT 147) and the web01 TLS includes. Its body is the live file verbatim; only the header comment is ours. Install it under the live name — **no `.conf` suffix** — and do not re-enable the old per-name files:
 
 ```bash
 scp deploy/nginx-tanktok.conf web01:/tmp/nginx-tanktok.conf
-ssh web01 'sudo install -m 0644 /tmp/nginx-tanktok.conf /etc/nginx/sites-available/tanktok.therealalexv.com.conf &&
-           sudo ln -sfn /etc/nginx/sites-available/tanktok.therealalexv.com.conf /etc/nginx/sites-enabled/tanktok.therealalexv.com.conf &&
+ssh web01 'sudo install -m 0644 /tmp/nginx-tanktok.conf /etc/nginx/sites-available/tanktok-vhosts &&
+           sudo ln -sfn /etc/nginx/sites-available/tanktok-vhosts /etc/nginx/sites-enabled/tanktok-vhosts &&
            sudo nginx -t && sudo systemctl reload nginx'
 ```
 
-The upstream is in one place: `upstream tanktok_game { server <CT-IP>:8090; }`. The cert (`/etc/letsencrypt/live/tanktok.therealalexv.com/`) must exist before `nginx -t` passes.
+The upstream is in one place: `upstream tanktok_game { server <CT-IP>:8090; }`. Both certs must exist before `nginx -t` passes: `/etc/letsencrypt/live/tanktok.vaninollc.com/` and `/etc/letsencrypt/live/tanktok.therealalexv.com/`.
 
 ## Known gaps (not deployment bugs; fix in code)
 

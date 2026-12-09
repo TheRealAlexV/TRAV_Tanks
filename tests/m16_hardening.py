@@ -221,8 +221,8 @@ def test_nginx_conf() -> None:
           and '"$request"' not in conf)
     check("vhost uses that format",
           re.search(r"access_log\s+\S*tanktok\.access\.log\s+tanktok;", conf) is not None)
-    check("per-IP socket cap in both socket locations",
-          conf.count("limit_conn tanktok_ws 32;") == 2
+    check("per-IP socket cap in all three socket locations",
+          conf.count("limit_conn tanktok_ws 32;") == 3
           and "limit_conn_zone $binary_remote_addr" in conf)
     installer_path = ROOT / "deploy" / "install.sh"
     if installer_path.exists():
