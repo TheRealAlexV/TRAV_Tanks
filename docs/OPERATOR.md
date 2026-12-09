@@ -136,17 +136,24 @@ not an empty match. History survives a bridge restart and a reboot because it is
 rows in `/opt/tanktok/data/tanktok.db`, table `events`. The bridge keeps at most
 **50,000 events or 7 days, whichever comes first**; older rows are trimmed
 automatically as new ones arrive. Clearing it means deleting rows, not
-restarting anything:
+restarting anything. The CT has **no `sqlite3` binary** (`command -v sqlite3`
+prints nothing there), so use its `python3`, which ships `sqlite3` in the
+standard library:
 
 ```sh
-sudo -u tanktok sqlite3 /opt/tanktok/data/tanktok.db 'DELETE FROM events;'
+sudo -u tanktok python3 -c "import sqlite3;c=sqlite3.connect('/opt/tanktok/data/tanktok.db');c.execute('DELETE FROM events');c.commit();print(c.execute('SELECT count(*) FROM events').fetchone()[0])"
 ```
 
-The bridge holds the file open in WAL mode, so the delete lands beside it; the
-game, the bridge and the services need no restart, and the next query simply
-returns nothing. Use the `sqlite3` CLI if it is installed on the CT, or any
-other sqlite3 client against the same path; the panel itself needs no action.
-`ANALYZE` and `VACUUM` are optional housekeeping, not part of the clear.
+It prints `0`, the row count after the delete. The bridge keeps running: it
+holds the file open in WAL mode, so the delete lands beside it and needs no
+restart. The next inbound event repopulates the table, and the panel's next
+query returns only what arrived after the clear. This deletes history only —
+the `balances` table, so seats, banked turns and coins, is untouched.
+
+On a host that does have the `sqlite3` CLI, the equivalent is
+`sudo -u tanktok sqlite3 /opt/tanktok/data/tanktok.db 'DELETE FROM events;'`.
+The CT is not one of those hosts; the `python3` form above is the one that runs
+there. `ANALYZE` and `VACUUM` are optional housekeeping, not part of the clear.
 
 **TikTok account.** The header shows the active filter, in the form
 `filter: <row id>`; `*` means every account, which is the shipped default. The
