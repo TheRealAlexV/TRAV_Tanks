@@ -224,6 +224,61 @@ test('diagnostics capture: rows, diag frames, retention, stream switch', async (
       assert.deepEqual(JSON.parse(row.detail), {});
     });
 
+    await t.test('like from an unseated follower seats and records applied/seat', async () => {
+      tikbox.send(
+        envelope(
+          'like',
+          'liona',
+          { like_count: 3, total_like_count: 3, follow_role: 2 },
+          { id: 'diag-like-seat' }
+        )
+      );
+      const row = await waitFor(
+        () => rows(bridge).find((r) => r.id === 'diag-like-seat'),
+        { label: 'like seat row' }
+      );
+      assert.equal(row.kind, 'like');
+      assert.equal(row.outcome, 'applied');
+      assert.equal(row.reason, 'seat');
+      assert.deepEqual(JSON.parse(row.detail), { count: 3, seated: true });
+      const bal = bridge.ledger.get('liona');
+      assert.ok(bal.team, 'like follower was actually seated');
+    });
+
+    await t.test('like from a seated viewer banks with no seat claim', async () => {
+      tikbox.send(
+        envelope(
+          'like',
+          'alice',
+          { like_count: 5, total_like_count: 5, follow_role: 2 },
+          { id: 'diag-like-seated' }
+        )
+      );
+      const row = await waitFor(
+        () => rows(bridge).find((r) => r.id === 'diag-like-seated'),
+        { label: 'seated like row' }
+      );
+      assert.equal(row.kind, 'like');
+      assert.equal(row.outcome, 'applied');
+      assert.equal(row.reason, 'banked');
+      const detail = JSON.parse(row.detail);
+      assert.equal(detail.count, 5);
+      assert.ok(!('seated' in detail), 'no seat claim for an already-seated viewer');
+    });
+
+    await t.test('gift that seats records the seat in detail', async () => {
+      tikbox.send(giftEnv('gina', { id: 'diag-gift-seat-2', coins: 1 }));
+      const row = await waitFor(
+        () => rows(bridge).find((r) => r.id === 'diag-gift-seat-2'),
+        { label: 'gift seat row' }
+      );
+      assert.equal(row.outcome, 'applied');
+      assert.equal(row.reason, 'seed-turn');
+      const detail = JSON.parse(row.detail);
+      assert.equal(detail.seated, true);
+      assert.equal(detail.coins, 1);
+    });
+
     await t.test('retention keeps 50k and drops >7-day rows on write', async () => {
       // Seed directly (one transaction) so the assertion is about trimming on
       // the next writes, not about the seeding itself.

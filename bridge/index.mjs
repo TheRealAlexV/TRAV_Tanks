@@ -158,11 +158,12 @@ export function createBridge(config = {}) {
   }
 
   /** Persist one event row and push its `diag` frame; both are best-effort. */
-  function recordDiag(ev, { outcome = 'none', reason = null } = {}) {
+  function recordDiag(ev, { outcome = 'none', reason = null, detail: extra = null } = {}) {
     const ts = Number(ev.ts) || Date.now();
     const kind = ev.kind ?? 'unknown';
     const stream = ev.streamId == null ? null : String(ev.streamId);
-    const detail = diagDetail(ev);
+    // Handlers can add side-effect facts (e.g. `seated`) to the per-kind shape.
+    const detail = extra ? { ...diagDetail(ev), ...extra } : diagDetail(ev);
     const userId = ev.userId == null ? null : String(ev.userId);
     const userName = ev.displayName ?? ev.username ?? null;
     let id = ev.eventId != null ? String(ev.eventId) : randomUUID();
@@ -880,7 +881,7 @@ export function createBridge(config = {}) {
         (res.turnsLost ? ` (capped: -${res.turnsLost} turn(s))` : '')
     );
     events.emit('gift', { ev, res });
-    noteFollow(ev);
+    const followSeat = noteFollow(ev);
 
     // Turn-state gifts act on the turn that is live now, so they run before
     // ensureTurn: a Rose must extend the current clock, and a Future Encounter
@@ -930,30 +931,53 @@ export function createBridge(config = {}) {
     publishOverlay();
 
     // Report whichever action the handler actually took, most specific first.
-    if (steal === 'delivered') return { outcome: 'applied', reason: 'steal' };
-    if (steal === 'refused') return { outcome: 'refused', reason: 'steal-refused' };
-    if (steal === 'queued') return { outcome: 'applied', reason: 'steal-pending' };
-    if (healed === true) return { outcome: 'applied', reason: 'heal' };
-    if (healed === false) return { outcome: 'refused', reason: 'heal-refused' };
-    if (clockAdded > 0) return { outcome: 'applied', reason: 'clock' };
-    if (menuOpened) return { outcome: 'applied', reason: 'shell-menu' };
-    if (Number(res.added) > 0) {
-      return { outcome: 'applied', reason: res.seated ? 'seed-turn' : 'turn-credit' };
+    let result;
+    if (steal === 'delivered') result = { outcome: 'applied', reason: 'steal' };
+    else if (steal === 'refused') result = { outcome: 'refused', reason: 'steal-refused' };
+    else if (steal === 'queued') result = { outcome: 'applied', reason: 'steal-pending' };
+    else if (healed === true) result = { outcome: 'applied', reason: 'heal' };
+    else if (healed === false) result = { outcome: 'refused', reason: 'heal-refused' };
+    else if (clockAdded > 0) result = { outcome: 'applied', reason: 'clock' };
+    else if (menuOpened) result = { outcome: 'applied', reason: 'shell-menu' };
+    else if (Number(res.added) > 0) {
+      result = { outcome: 'applied', reason: res.seated ? 'seed-turn' : 'turn-credit' };
+    } else if (Number(res.coins) > 0) result = { outcome: 'applied', reason: 'banked' };
+    else result = { outcome: 'ignored', reason: 'no-credit' };
+
+    // A gift can seat without its reason saying so: applyGift seats a first
+    // gifter, and noteFollow above can seat a follower even when the gift
+    // itself paid nothing (e.g. a refused Future Encounter). A reason that
+    // already names an effect keeps it and gains `seated` in detail; a passive
+    // reason (banked/turn-credit/no-credit) is replaced by `seat`.
+    if (res.seated || followSeat?.seated) {
+      result.detail = { ...(result.detail ?? {}), seated: true };
+      if (['banked', 'turn-credit', 'no-credit'].includes(result.reason)) {
+        result.outcome = 'applied';
+        result.reason = 'seat';
+      }
     }
-    if (Number(res.coins) > 0) return { outcome: 'applied', reason: 'banked' };
-    return { outcome: 'ignored', reason: 'no-credit' };
+    return result;
   }
 
   function onChat(ev) {
     if (!ev.text) return { outcome: 'ignored', reason: 'empty' };
-    noteFollow(ev);
+    const followSeat = noteFollow(ev);
+
+    // A follow badge on a chat can seat and pay a turn. When the chat itself
+    // does something applied, keep that reason and add `seated` to detail;
+    // when it does nothing, the seat is the row's real outcome.
+    const seat = followSeat?.seated
+      ? { outcome: 'applied', reason: 'seat', detail: { seated: true } }
+      : null;
+    const withSeat = (result) =>
+      seat ? { ...result, detail: { ...(result.detail ?? {}), seated: true } } : result;
 
     // Shell Menu chat routing (0 to page, 1..9 to select)
     const text = String(ev.text).trim();
     if (/^[0-9]$/.test(text)) {
       const digit = Number(text);
       if (menu.choose(ev.userId, digit) != null) {
-        return { outcome: 'applied', reason: 'shell' };
+        return withSeat({ outcome: 'applied', reason: 'shell' });
       }
     }
 
@@ -963,22 +987,27 @@ export function createBridge(config = {}) {
       turn.running && ev.userId && String(turn.controller()) === String(ev.userId);
     const cmd = parseChat(text) ?? {};
     const applied = turn.feed(ev.userId, ev.text);
-    if (!controlling) return { outcome: 'ignored', reason: 'not-controller' };
-    if (Object.keys(cmd).length === 0) return { outcome: 'ignored', reason: 'unparsed' };
-    if (cmd.fire) return { outcome: 'applied', reason: 'fire' };
-    if (cmd.aim != null) return { outcome: 'applied', reason: 'aim' };
-    if (cmd.power != null) return { outcome: 'applied', reason: 'power' };
-    if (cmd.shell != null) return { outcome: 'applied', reason: 'shell' };
+    if (!controlling) return seat ?? { outcome: 'ignored', reason: 'not-controller' };
+    if (Object.keys(cmd).length === 0) return seat ?? { outcome: 'ignored', reason: 'unparsed' };
+    if (cmd.fire) return withSeat({ outcome: 'applied', reason: 'fire' });
+    if (cmd.aim != null) return withSeat({ outcome: 'applied', reason: 'aim' });
+    if (cmd.power != null) return withSeat({ outcome: 'applied', reason: 'power' });
+    if (cmd.shell != null) return withSeat({ outcome: 'applied', reason: 'shell' });
     return applied
-      ? { outcome: 'applied', reason: 'aim' }
-      : { outcome: 'ignored', reason: 'no-effect' };
+      ? withSeat({ outcome: 'applied', reason: 'aim' })
+      : seat ?? { outcome: 'ignored', reason: 'no-effect' };
   }
 
   function onLike(ev) {
     if (!ev.userId) return { outcome: 'ignored', reason: 'no-user' };
-    noteFollow(ev);
+    const followSeat = noteFollow(ev);
     // No I/O and no overlay here: the ticker flushes the bank and publishes.
     likes.add(ev.userId, ev.likeCount);
+    // A like from a follower seats and pays a turn as well as banking the like;
+    // say so, since `banked` alone hid two real seats on the live box.
+    if (followSeat?.seated) {
+      return { outcome: 'applied', reason: 'seat', detail: { seated: true } };
+    }
     return { outcome: 'applied', reason: 'banked' };
   }
 
