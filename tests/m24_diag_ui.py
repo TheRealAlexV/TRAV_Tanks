@@ -405,6 +405,58 @@ async function main() {
       /no-such-stream/.test(await text(cdp, '#acct-reply')),
       'active=' + (await text(cdp, '#acct-active')) + ' select=' + kept + ' reply=' + (await text(cdp, '#acct-reply')));
 
+    // 11b. position + live-tail behaviour (newest first, no yank, jump control)
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.eval('window.scrollTo(0, 0)');
+    await sleep(300);
+    const pos = await cdp.eval(`(() => {
+      const r = (id) => document.getElementById(id).getBoundingClientRect();
+      const q = (sel) => document.querySelector(sel).getBoundingClientRect();
+      return { actTop: Math.round(r('diag-activity').top + scrollY), acctTop: Math.round(r('diag-account').top + scrollY),
+               listTop: Math.round(r('diag-live').top + scrollY), listBottom: Math.round(r('diag-live').bottom + scrollY),
+               playersTop: Math.round(q('#h-players').top + scrollY), rulesTop: Math.round(q('#h-rules').top + scrollY),
+               flowTop: Math.round(q('#h-flow').top + scrollY), sw: document.documentElement.scrollWidth, iw: innerWidth };
+    })()`);
+    check('Activity starts within 900 px of the top at 1280 wide', pos.actTop < 900 - 100, JSON.stringify(pos));
+    check('Activity feed list is fully on screen at 1280x900 (no scroll needed)', pos.listBottom <= 900, JSON.stringify(pos));
+    check('Activity sits above Players, Rules and Flow', pos.actTop < pos.playersTop && pos.actTop < pos.rulesTop && pos.actTop < pos.flowTop, JSON.stringify(pos));
+    check('TikTok account sits beside Activity (same row, in view)', Math.abs(pos.acctTop - pos.actTop) <= 4 && pos.acctTop < 900, JSON.stringify(pos));
+    await cdp.shot('05-above-the-fold-1280x900.png');
+    check('feed is labelled newest-first in the UI', /newest first/i.test(await text(cdp, '#diag-order')), await text(cdp, '#diag-order'));
+
+    const TB = Date.now() + 100000;
+    for (let i = 0; i < 40; i++) {
+      bridge.emit({ id: 'n' + i, ts: TB + i, kind: 'chat', stream: 'row-B', user: { id: 'u-n', name: 'Nora' },
+        detail: { text: 'tail ' + i }, outcome: 'applied', reason: 'seated, +1 turn' });
+    }
+    await waitFor(async () => (await cdp.eval("document.querySelector('#diag-live .diag-row .detail') && document.querySelector('#diag-live .diag-row .detail').textContent")) === 'tail 39', { timeout: 5000, label: 'newest row on top' });
+    check('newest event is the top row of the feed', true);
+    const topNow = await cdp.eval("(() => { const l = document.getElementById('diag-live'); return { top: l.scrollTop, scrollable: l.scrollHeight > l.clientHeight, jumpHidden: document.getElementById('diag-jump').hidden }; })()");
+    check('at the top the feed follows live and offers no jump control', topNow.scrollable && topNow.top === 0 && topNow.jumpHidden === true, JSON.stringify(topNow));
+    await cdp.eval("(() => { const l = document.getElementById('diag-live'); l.scrollTop = 200; l.dispatchEvent(new Event('scroll')); })()");
+    await sleep(100);
+    const anchorBefore = await cdp.eval("document.querySelectorAll('#diag-live .diag-row')[10].getBoundingClientRect().top - document.getElementById('diag-live').getBoundingClientRect().top");
+    const idBefore = await cdp.eval("document.querySelectorAll('#diag-live .diag-row')[10].querySelector('.detail').textContent");
+    for (let i = 40; i < 43; i++) {
+      bridge.emit({ id: 'n' + i, ts: TB + i, kind: 'chat', stream: 'row-B', user: { id: 'u-n', name: 'Nora' },
+        detail: { text: 'tail ' + i }, outcome: 'applied', reason: 'seated, +1 turn' });
+    }
+    await waitFor(async () => (await cdp.eval("document.querySelector('#diag-live .diag-row .detail').textContent")) === 'tail 42', { timeout: 5000, label: 'new rows arrive while scrolled' });
+    const away = await cdp.eval(`(() => { const l = document.getElementById('diag-live');
+      const rows = l.querySelectorAll('.diag-row'); let hit = null;
+      rows.forEach((r) => { if (r.querySelector('.detail').textContent === ${JSON.stringify('__X__')}) hit = r; });
+      return { top: l.scrollTop, jumpHidden: document.getElementById('diag-jump').hidden, jump: document.getElementById('diag-jump').textContent }; })()`);
+    const anchorAfter = await cdp.eval(`(() => { const l = document.getElementById('diag-live');
+      const r = [...l.querySelectorAll('.diag-row')].find((x) => x.querySelector('.detail').textContent === ${JSON.stringify(idBefore)});
+      return r.getBoundingClientRect().top - l.getBoundingClientRect().top; })()`);
+    check('scrolled away: new rows do not yank the reader (same row stays put)', away.top > 0 && Math.abs(anchorAfter - anchorBefore) <= 2, JSON.stringify({ away, anchorBefore, anchorAfter }));
+    check('scrolled away: "jump to newest" appears with a count', away.jumpHidden === false && /3 new/.test(away.jump), JSON.stringify(away));
+    await cdp.eval("document.getElementById('diag-jump').click()");
+    await sleep(150);
+    const back = await cdp.eval("({ top: document.getElementById('diag-live').scrollTop, jumpHidden: document.getElementById('diag-jump').hidden })");
+    check('jump to newest returns to the top and hides the control', back.top === 0 && back.jumpHidden === true, JSON.stringify(back));
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1600, deviceScaleFactor: 1, mobile: false });
+
     // 12. 390 px: no sideways scroll
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 2, mobile: true });
     await sleep(300);

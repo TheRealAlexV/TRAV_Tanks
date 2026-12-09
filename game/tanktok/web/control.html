@@ -221,9 +221,21 @@
      Rows are one flex line that wraps, never a fixed grid: at 390 px a long
      chat line may take two lines but the page never scrolls sideways. */
   #diag-activity, #diag-account { min-width: 0; }
+  /* Activity (wide) and the TikTok account (narrow) sit side by side right under
+     the match strip; below 860 px they stack, activity first. */
+  .diagcols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 6px; align-items: start; margin-top: 6px; }
+  @media (max-width: 860px) { .diagcols { grid-template-columns: 1fr; } }
+  .diagcols > .group { margin-top: 0; }
+  .diag-order { color: var(--gold); border: 1px solid var(--gold); padding: 0 5px; font-size: 9px; letter-spacing: .1em; text-transform: uppercase; }
+  .diag-listwrap { position: relative; }
+  #diag-jump {
+    position: absolute; top: 6px; right: 14px; z-index: 2;
+    color: var(--ground-deep); background: var(--gold); border-color: var(--gold); font-weight: 700;
+  }
+  #diag-jump[hidden] { display: none; }
   .diag-list {
     list-style: none; margin: 4px 0 0; padding: 2px 4px;
-    max-height: 340px; overflow-y: auto; overflow-x: hidden;
+    max-height: 300px; overflow-y: auto; overflow-x: hidden;
     border: 1px solid var(--edge); background: var(--ground-deep);
     font-size: 10px; line-height: 1.5;
   }
@@ -334,6 +346,100 @@
       <span class="sub" id="s-bots-sub">no frame yet</span>
     </div>
   </section>
+
+  <!-- Activity + account sit right under the match strip: the owner opens the
+       console to watch the stream, so the read-back is the first thing below the
+       numbers.  Controls follow.  Account stays beside it: they are read together. -->
+  <div class="diagcols">
+  <!-- activity: what TikBox sent and what the game did with it.  The only
+       source is the server's diag path; until it exists the panel says so. -->
+  <section class="group" id="diag-activity" aria-labelledby="h-diag">
+    <div class="ghead">
+      <span class="eyebrow" id="h-diag">activity</span>
+      <span class="hint" id="diag-note" role="status" aria-live="polite">waiting for a frame…</span>
+      <span class="diag-order" id="diag-order" title="the newest event is the top row">newest first &#8593;</span>
+      <span class="hint" id="diag-count">0 events since open</span>
+      <button type="button" id="diag-pause" aria-pressed="false">pause</button>
+    </div>
+    <div class="row" role="group" aria-label="kind filters">
+      <button type="button" class="tog" data-diag-kind="gift" aria-pressed="true"><span class="mk">●</span> gift</button>
+      <button type="button" class="tog" data-diag-kind="chat" aria-pressed="true"><span class="mk">●</span> chat</button>
+      <button type="button" class="tog" data-diag-kind="like" aria-pressed="true"><span class="mk">●</span> like</button>
+      <button type="button" class="tog" data-diag-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
+      <button type="button" class="tog" data-diag-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
+      <button type="button" class="tog" id="diag-problems" aria-pressed="false"><span class="mk">○</span> only problems</button>
+    </div>
+    <div class="row">
+      <label for="diag-text">find</label>
+      <input id="diag-text" class="wide" type="search" placeholder="user or detail" autocomplete="off" spellcheck="false">
+      <span class="hint" id="diag-coalesce" hidden></span>
+    </div>
+    <div class="diag-listwrap">
+      <button type="button" id="diag-jump" hidden>&#8593; <span id="diag-jump-n">0</span> new &middot; jump to newest</button>
+      <ul id="diag-live" class="diag-list" role="log" aria-live="polite" aria-relevant="additions" aria-label="newest events, newest first" tabindex="0"></ul>
+    </div>
+    <p class="note small" id="diag-empty">no events yet</p>
+
+    <details id="diag-hist-wrap">
+      <summary class="eyebrow" id="h-diag-hist">history search</summary>
+      <form id="diag-hist-form">
+        <div class="row" role="group" aria-label="history kind filters">
+          <button type="button" class="tog" data-hist-kind="gift" aria-pressed="true"><span class="mk">●</span> gift</button>
+          <button type="button" class="tog" data-hist-kind="chat" aria-pressed="true"><span class="mk">●</span> chat</button>
+          <button type="button" class="tog" data-hist-kind="like" aria-pressed="true"><span class="mk">●</span> like</button>
+          <button type="button" class="tog" data-hist-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
+          <button type="button" class="tog" data-hist-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
+        </div>
+        <div class="row">
+          <label for="diag-h-user">user</label>
+          <input id="diag-h-user" type="text" placeholder="name or id" autocomplete="off" spellcheck="false" data-control>
+          <label for="diag-h-q">text</label>
+          <input id="diag-h-q" class="wide" type="search" placeholder="chat or gift text" autocomplete="off" spellcheck="false" data-control>
+        </div>
+        <div class="row">
+          <label for="diag-h-from">from</label>
+          <input id="diag-h-from" type="datetime-local" data-control>
+          <label for="diag-h-to">to</label>
+          <input id="diag-h-to" type="datetime-local" data-control>
+          <button type="submit" id="diag-hist-search" data-control>search</button>
+          <button type="button" id="diag-hist-older" disabled>load older</button>
+          <span class="hint">time range filters the loaded pages</span>
+        </div>
+      </form>
+      <p class="hint" id="diag-hist-note" role="status" aria-live="polite">no history yet</p>
+      <ul id="diag-hist" class="diag-list" aria-label="history results, newest first"></ul>
+      <div class="row">
+        <label for="diag-csv-scope">export</label>
+        <select id="diag-csv-scope">
+          <option value="live">live tail</option>
+          <option value="hist">history results</option>
+        </select>
+        <button type="button" id="diag-csv">export csv</button>
+        <span class="hint" id="diag-msg" role="status" aria-live="polite"></span>
+      </div>
+    </details>
+  </section>
+
+  <!-- 8. account: which row id the game reads from, and which ids are alive. -->
+  <section class="group" id="diag-account" aria-labelledby="h-acct">
+    <div class="ghead">
+      <span class="eyebrow" id="h-acct">tiktok account</span>
+      <span class="hint" id="acct-active">filter: *</span>
+    </div>
+    <p class="note small" id="acct-explain">
+      The game reads events from the row id selected here. The TikTok handle itself
+      is edited in TikBox settings; <code>*</code> means every account.
+    </p>
+    <div class="row">
+      <label for="acct-select">switch</label>
+      <select id="acct-select" data-control></select>
+      <input id="acct-id" type="text" placeholder="row id" autocomplete="off" spellcheck="false" data-control>
+      <button type="button" id="acct-apply" data-control>apply</button>
+      <span class="hint" id="acct-reply" role="status" aria-live="polite"></span>
+    </div>
+    <ul id="acct-streams" class="stream-list" aria-label="observed streams"></ul>
+  </section>
+</div>
 
   <div class="cols">
     <div>
@@ -555,90 +661,6 @@
     </div>
   </div>
 
-  <!-- 7. activity: what TikBox sent and what the game did with it.  The only
-       source is the server's diag path; until it exists the panel says so. -->
-  <section class="group" id="diag-activity" aria-labelledby="h-diag">
-    <div class="ghead">
-      <span class="eyebrow" id="h-diag">activity</span>
-      <span class="hint" id="diag-note" role="status" aria-live="polite">waiting for a frame…</span>
-      <span class="hint" id="diag-count">0 events since open</span>
-      <button type="button" id="diag-pause" aria-pressed="false">pause</button>
-    </div>
-    <div class="row" role="group" aria-label="kind filters">
-      <button type="button" class="tog" data-diag-kind="gift" aria-pressed="true"><span class="mk">●</span> gift</button>
-      <button type="button" class="tog" data-diag-kind="chat" aria-pressed="true"><span class="mk">●</span> chat</button>
-      <button type="button" class="tog" data-diag-kind="like" aria-pressed="true"><span class="mk">●</span> like</button>
-      <button type="button" class="tog" data-diag-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
-      <button type="button" class="tog" data-diag-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
-      <button type="button" class="tog" id="diag-problems" aria-pressed="false"><span class="mk">○</span> only problems</button>
-    </div>
-    <div class="row">
-      <label for="diag-text">find</label>
-      <input id="diag-text" class="wide" type="search" placeholder="user or detail" autocomplete="off" spellcheck="false">
-      <span class="hint" id="diag-coalesce" hidden></span>
-    </div>
-    <ul id="diag-live" class="diag-list" role="log" aria-live="polite" aria-relevant="additions" aria-label="newest events, newest first"></ul>
-    <p class="note small" id="diag-empty">no events yet</p>
-
-    <details id="diag-hist-wrap">
-      <summary class="eyebrow" id="h-diag-hist">history search</summary>
-      <form id="diag-hist-form">
-        <div class="row" role="group" aria-label="history kind filters">
-          <button type="button" class="tog" data-hist-kind="gift" aria-pressed="true"><span class="mk">●</span> gift</button>
-          <button type="button" class="tog" data-hist-kind="chat" aria-pressed="true"><span class="mk">●</span> chat</button>
-          <button type="button" class="tog" data-hist-kind="like" aria-pressed="true"><span class="mk">●</span> like</button>
-          <button type="button" class="tog" data-hist-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
-          <button type="button" class="tog" data-hist-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
-        </div>
-        <div class="row">
-          <label for="diag-h-user">user</label>
-          <input id="diag-h-user" type="text" placeholder="name or id" autocomplete="off" spellcheck="false" data-control>
-          <label for="diag-h-q">text</label>
-          <input id="diag-h-q" class="wide" type="search" placeholder="chat or gift text" autocomplete="off" spellcheck="false" data-control>
-        </div>
-        <div class="row">
-          <label for="diag-h-from">from</label>
-          <input id="diag-h-from" type="datetime-local" data-control>
-          <label for="diag-h-to">to</label>
-          <input id="diag-h-to" type="datetime-local" data-control>
-          <button type="submit" id="diag-hist-search" data-control>search</button>
-          <button type="button" id="diag-hist-older" disabled>load older</button>
-          <span class="hint">time range filters the loaded pages</span>
-        </div>
-      </form>
-      <p class="hint" id="diag-hist-note" role="status" aria-live="polite">no history yet</p>
-      <ul id="diag-hist" class="diag-list" aria-label="history results, newest first"></ul>
-      <div class="row">
-        <label for="diag-csv-scope">export</label>
-        <select id="diag-csv-scope">
-          <option value="live">live tail</option>
-          <option value="hist">history results</option>
-        </select>
-        <button type="button" id="diag-csv">export csv</button>
-        <span class="hint" id="diag-msg" role="status" aria-live="polite"></span>
-      </div>
-    </details>
-  </section>
-
-  <!-- 8. account: which row id the game reads from, and which ids are alive. -->
-  <section class="group" id="diag-account" aria-labelledby="h-acct">
-    <div class="ghead">
-      <span class="eyebrow" id="h-acct">tiktok account</span>
-      <span class="hint" id="acct-active">filter: *</span>
-    </div>
-    <p class="note small" id="acct-explain">
-      The game reads events from the row id selected here. The TikTok handle itself
-      is edited in TikBox settings; <code>*</code> means every account.
-    </p>
-    <div class="row">
-      <label for="acct-select">switch</label>
-      <select id="acct-select" data-control></select>
-      <input id="acct-id" type="text" placeholder="row id" autocomplete="off" spellcheck="false" data-control>
-      <button type="button" id="acct-apply" data-control>apply</button>
-      <span class="hint" id="acct-reply" role="status" aria-live="polite"></span>
-    </div>
-    <ul id="acct-streams" class="stream-list" aria-label="observed streams"></ul>
-  </section>
 </div>
 
 <script>
@@ -962,6 +984,7 @@
     supported: null,     // null = no frame seen, true/false = server answer
     paused: false,
     pauseMark: 0,
+    awayMark: null,
     kinds: { gift: true, chat: true, like: true, follow: true, other: true },
     problems: false,
     text: "",
@@ -1180,7 +1203,17 @@
       diag.text, diag.problems ? "p" : "-",
       diag.kinds.gift, diag.kinds.chat, diag.kinds.like, diag.kinds.follow, diag.kinds.other
     ].join("|");
-    var shown = diagFill($("diag-live"), events, { coalesce: burst, sig: sig });
+    var liveEl = $("diag-live");
+    var before = liveEl.scrollTop, beforeH = liveEl.scrollHeight;
+    var changed = liveEl.__sig !== sig;
+    var shown = diagFill(liveEl, events, { coalesce: burst, sig: sig });
+    // Newest-first: a fresh row lands at the top.  If the operator has scrolled
+    // down to read older rows, the rebuild must not yank them back up, so keep
+    // the same rows under their eyes and count what arrived above instead.
+    if (changed && before > 4) {
+      liveEl.scrollTop = before + (liveEl.scrollHeight - beforeH);
+    }
+    diagJumpSync();
     var note = $("diag-coalesce");
     if (burst) {
       note.hidden = false;
@@ -1195,6 +1228,15 @@
       : "no events yet";
     $("diag-count").textContent = diag.liveCount + " events since open";
     renderDiagNote();
+  }
+  function diagJumpSync() {
+    var el = $("diag-live");
+    var away = el.scrollTop > 4;
+    if (away && diag.awayMark == null) { diag.awayMark = diag.liveCount; }
+    if (!away) { diag.awayMark = null; }
+    var n = away ? diag.liveCount - diag.awayMark : 0;
+    $("diag-jump").hidden = !(away && n > 0);
+    $("diag-jump-n").textContent = String(n);
   }
   function diagRender() {
     if (diag.timer) { return; }
@@ -2300,6 +2342,14 @@
   }, 700);
 
   /* ---- activity panel wiring: all local except the two server calls ------ */
+  $("diag-live").addEventListener("scroll", diagJumpSync);
+  $("diag-jump").addEventListener("click", function () {
+    var el = $("diag-live");
+    el.scrollTop = 0;
+    diagJumpSync();
+    el.focus();
+  });
+
   $("diag-pause").addEventListener("click", function () {
     diag.paused = !diag.paused;
     if (diag.paused) { diag.pauseMark = diag.liveCount; }
