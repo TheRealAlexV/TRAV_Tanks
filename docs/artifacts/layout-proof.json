@@ -499,34 +499,34 @@
     },
     "hud": {
       "bbox": [
-        1,
+        25,
         0,
-        631,
+        606,
         40
       ],
       "bbox32": [
-        11,
+        36,
         4,
-        622,
+        597,
         40
       ],
       "edges": {
-        "bottom": 619,
+        "bottom": 569,
         "left": 0,
         "right": 0,
         "top": 59
       },
       "edges32": {
-        "bottom": 610,
+        "bottom": 560,
         "left": 0,
         "right": 0,
         "top": 0
       },
       "empty": 0,
       "empty_ink": 0,
-      "ink": 8144,
-      "ink32": 9403,
-      "painted": 18681
+      "ink": 8036,
+      "ink32": 9301,
+      "painted": 18345
     },
     "notice": {
       "bbox": [
