@@ -196,6 +196,7 @@ on top (`wsserver.py:781-782`, built at `bridge/index.mjs:575-668`).
 | `selected_shell` | object | `{n, name}`; only while a battle scene is on top (`arena.py:249-252`) |
 | `bots` | array of bool | per tank, whether the server's bot holds it (`wsserver.py:800`) |
 | `layout` | object | always present (`wsserver.py:772-776,801-804`) |
+| `rules` | array of strings | operator-owned rules ticker in display order; `[]` means no rules; persisted in `rules.json` and loaded at startup (`wsserver.py:_rules_command`) |
 | `event` | object | `{kind,text,team,id,ms}`, at most one, omitted when none (`arena.py:128-138`, `wsserver.py:847-852`) |
 | `viewers` | array | from the bridge: `{name,id,team,credits,coins,follower,bot,up}` (`bridge/index.mjs:589-606`). If a frame lacks `coins`, the server fills it from `credits` (`wsserver.py:786-796`). |
 | `now` | int | bridge epoch ms, for clock offset (`bridge/index.mjs:579`) |
@@ -271,9 +272,23 @@ drops that client only (`wsserver.py:1205-1211`).
 | `inject` | `text`, and `i` or `team` | `{ok:true, index, applied:[...], parsed:{...}}` | parses the chat grammar and applies aim/power/fire (`wsserver.py:1474-1493`) |
 | `mode` | `value:"single"\|"two"` | `{ok:true, mode, restarted:true}` | refused mid-round (`wsserver.py:1500-1512`) |
 | `layout` | `force?`, `portrait?`, `panes?` | `{ok:true, cmd:"layout", layout:{...}}` | merges; unknown pane ids ignored; a non-boolean refuses the whole command (`wsserver.py:1398-1434`) |
+| `rules` | `list?` | `{t:"rules", ok:true, count:N}` after a replace; `{t:"rules", ok:true, list:[...]}` for a read | operator-only; replaces the whole list, never partially; validation `bad-field:list` refuses everything (see below) |
 
 `inject` selects its tank by `i`, else `team` (0/1), else the operator's
 takeover, else the current turn (`wsserver.py:1437-1472`).
+
+`rules` is the operator-owned ticker. `{"t":"rules"}` with no `list` is a read
+and answers the current list. `{"t":"rules","list":[...]}` replaces the whole
+list: every entry must be a string, trimmed, 1–120 characters after trim, at
+most 50 entries; an empty list is legal and clears the ticker. Any bad entry
+(even one among good ones) refuses the entire command with
+`{"t":"rules","ok":false,"reason":"bad-field:list"}` and changes nothing; the
+server log names the offending index but never echoes the contents. A replace
+logs one line, `rules updated count=N`, and is written atomically to
+`/opt/tanktok/data/rules.json` (`TANKTOK_RULES_FILE` overrides the path). The
+file is read at startup; when it is missing the default list is the wording
+`web/m/rules-data.js` already shows. Only an operator may send `rules`; a
+viewer or bridge socket gets the standard `refused-auth`.
 
 `layout.portrait` is the **default** render mode for clients that did not put
 `?portrait` on the URL; a client flag outranks it (`wsserver.py:380-384`). The
@@ -423,6 +438,8 @@ These are the only values a socket can receive as `reason`:
 | `bad-args` | `takeover`, `inject`, `layout`, `effect` (`wsserver.py:1379-1380,1477-1480,1408-1426,1516-1528`) | missing or wrong-typed field |
 | `bad-text` | `inject` (`wsserver.py:1476-1477`) | the chat text parsed to nothing |
 | `bad-mode` | `mode` (`wsserver.py:1502-1503`) | value is not `single` or `two` |
+| `bad-field:list` | `rules` replace (`wsserver.py:_rules_command`) | `list` is not an array of 1–120-char strings, or has more than 50 entries; nothing is applied |
+| `persist-failed` | `rules` replace (`wsserver.py:_rules_command`) | the atomic write of `rules.json` failed; nothing is applied |
 | `round-in-progress` | `mode` (`wsserver.py:1504-1505`) | cannot switch while a round is live |
 | `start-failed: <msg>` | `mode` (`wsserver.py:1508-1509`) | the new match failed to start |
 | `unknown-command` | any operator verb routed through `_operate` (`wsserver.py:1396`) | verb is not implemented |
@@ -495,7 +512,10 @@ throwaway port and the real Node bridge. It covers, as separate PASS/FAIL lines:
 - a real steering refusal (`paused`) is reported as `paused` on the wire and
   leaves the match running;
 - `effect kind=shell`, `layout` merge/refusal, and the 120x33 / 120x27 frame
-  headers.
+  headers;
+- `rules`: an operator replace lands in the next `0x03` frame, a viewer is
+  refused, every invalid shape (`bad-field:list`) changes nothing, and a fresh
+  server process reloads the list from `TANKTOK_RULES_FILE`.
 
 Run it before changing any of these semantics; a change to a refusal verb,
 role gating, the clamp or nonce handling fails loudly:

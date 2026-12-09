@@ -136,7 +136,7 @@ MAX_TICKETS = 64               # live tickets; older ones are pruned on mint
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
-    "bots", "botcfg", "match",
+    "bots", "botcfg", "match", "rules",
 })
 # The portrait overlay set: which panes the operator is showing.  This is panel
 # state, not an OBS scene: the server tells the overlays what was asked for and
@@ -287,6 +287,14 @@ class Server:
                              "panes": {pane: True for pane in LAYOUT_PANES}}
         self._refused_at: dict[str, float] = {}
         self._refusal_log: dict[tuple, dict] = {}
+        # Rules ticker: operator-owned strings, persisted so a restart keeps the
+        # last list.  Loaded once here; the state frame carries a copy every time.
+        self.rules_file = opauth.rules_path()
+        try:
+            self.rules = opauth.load_rules(path=self.rules_file)
+        except opauth.BadRules as exc:
+            self.log(f"rules file invalid: {exc}; using defaults")
+            self.rules = list(opauth.DEFAULT_RULES)
         self.rng = random.Random()
         self.clock = time.monotonic()     # the clock the loop (or a test) drives
         # Bots: one driver per tank index, and whether it currently holds the seat.
@@ -862,6 +870,9 @@ class Server:
         state["match_cfg"] = {"hp": self.match_cfg["hp"],
                               "rounds_to_win": self.match_cfg["rounds_to_win"],
                               "wind_mode": self.match_cfg["wind_mode"]}
+        # The operator-owned rules list, in display order. Server truth, so the
+        # overlay cannot forge it; a copy, so a frame never hands out live state.
+        state["rules"] = list(self.rules)
         # The live aim/power of the tank whose turn it is, read from the same staged
         # slot the aim/power commands write and ``_control``'s fire resolves, so the
         # HUD can never disagree with the shot. Omitted between rounds, like ``wind``.
@@ -1427,6 +1438,8 @@ class Server:
         elif kind in ("pause", "resume", "takeover", "release", "inject", "mode",
                       "layout", "bots", "botcfg", "match"):
             self._reply(client, self._operate(client, kind, command))
+        elif kind == "rules":
+            self._rules_command(client, command)
 
     def _reply(self, client: Client, payload: dict) -> None:
         self._send_text(client, json.dumps(payload, separators=(",", ":")))
@@ -1615,6 +1628,39 @@ class Server:
         # and both canvases must show the same live match.
         self._push_state(self.clock)          # panes see it without waiting a tick
         return {"ok": True, "cmd": "layout", "layout": self.layout_payload()}
+
+    def _rules_command(self, client: Client, command: dict) -> None:
+        """Replace or read the operator-owned rules list.
+
+        ``{"t":"rules"}`` is a read; ``{"t":"rules","list":[...]}`` replaces the
+        whole list.  Every entry is checked before anything is written, so a
+        refused command leaves the current list exactly as it was.
+        """
+        if "list" not in command:
+            self._reply(client, {"t": "rules", "ok": True,
+                                 "list": list(self.rules)})
+            return
+        try:
+            rules = opauth.clean_rules(command.get("list"))
+        except opauth.BadRules as exc:
+            if exc.index is None:
+                self.log(f"rules refused: {exc}")
+            else:
+                self.log(f"rules refused: entry {exc.index}: {exc}")
+            self._reply(client, {"t": "rules", "ok": False,
+                                 "reason": "bad-field:list"})
+            return
+        try:
+            opauth.save_rules(rules, path=self.rules_file)
+        except OSError as exc:
+            self.log(f"rules write failed: {exc.strerror or exc}")
+            self._reply(client, {"t": "rules", "ok": False,
+                                 "reason": "persist-failed"})
+            return
+        self.rules = rules
+        self.log(f"rules updated count={len(rules)}")   # never the contents
+        self._push_state(self.clock)                    # next 0x03 carries them
+        self._reply(client, {"t": "rules", "ok": True, "count": len(rules)})
 
     # -- runtime controls: bots, bot tuning, current match settings --------
     @staticmethod

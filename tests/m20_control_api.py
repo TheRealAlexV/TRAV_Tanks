@@ -31,7 +31,11 @@ Covered, one printed PASS/FAIL line each:
      ``layout.demo``; ``bots off`` stops bot fire and survives a rebuild;
      ``botcfg`` validates by field and reaches a live driver; ``match`` refuses
      mid-round and stages hp/rounds/wind for the next round; a live frame carries
-     non-absent wind; ``layout.demo`` sets ``demo:true`` in the 0x03 frame.
+     non-absent wind; ``layout.demo`` sets ``demo:true`` in the 0x03 frame;
+  10. ``rules``: an operator replace lands in the next ``0x03`` frame, a viewer
+      is refused, every invalid shape refuses the whole command with nothing
+      applied, an empty list is accepted, and the list is persisted under the
+      ``TANKTOK_RULES_FILE`` temp path.
 
 Contract notes, so this test pins what the code documents rather than a
 wish: a socket starts as a viewer and may always *read* ``state`` (docs/
@@ -49,8 +53,11 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import shutil
 import socket
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -65,6 +72,7 @@ from m9_operator import (                                       # noqa: E402
     recv_state, wait_phase,
 )
 from tanktok.arena import Arena                                 # noqa: E402
+from tanktok import operator as opauth                          # noqa: E402
 from tanktok.wsserver import Server                             # noqa: E402
 from tanks.scenes.rounds import RoundResultScene                # noqa: E402
 
@@ -861,6 +869,101 @@ def run_listing_harness() -> int:
         harness.stop()
 
 
+def run_rules_harness() -> None:
+    print("\n-- rules: operator-owned ticker --")
+    tmpdir = tempfile.mkdtemp(prefix="m20-rules-")
+    rules_file = os.path.join(tmpdir, "rules.json")
+    previous = os.environ.get("TANKTOK_RULES_FILE")
+    os.environ["TANKTOK_RULES_FILE"] = rules_file
+    harness = Harness(token=TOKEN, bridge_token="")
+    try:
+        op = harness.client("/game?op=" + TOKEN)
+        viewer = harness.client("/game")
+        try:
+            state = ask_state(op)
+            check("the default rules match the pane's current wording",
+                  state.get("rules") == list(opauth.DEFAULT_RULES),
+                  repr(state.get("rules")))
+            check("rules is an array of strings",
+                  isinstance(state.get("rules"), list) and
+                  all(isinstance(rule, str) for rule in state["rules"]),
+                  repr(state.get("rules")))
+
+            op.send_json({"t": "rules", "list": ["Zebra rule", "Yak rule"]})
+            reply = recv_json(op)
+            check("operator replace answers ok with the count",
+                  reply == {"t": "rules", "ok": True, "count": 2}, repr(reply))
+            check("the replace is in the next 0x03 frame",
+                  ask_state(op).get("rules") == ["Zebra rule", "Yak rule"])
+            log_text = "\n".join(harness.logs)
+            check("a replace logs one line with the count only",
+                  "rules updated count=2" in log_text and
+                  "Zebra rule" not in log_text, log_text)
+
+            op.send_json({"t": "rules"})
+            reply = recv_json(op)
+            check("a no-list query reads the current list",
+                  reply == {"t": "rules", "ok": True,
+                            "list": ["Zebra rule", "Yak rule"]}, repr(reply))
+
+            viewer.send_json({"t": "rules", "list": ["hijack"]})
+            reply = recv_json(viewer)
+            check("a viewer's rules replace is refused-auth",
+                  reply == {"ok": False, "reason": "refused-auth",
+                            "cmd": "rules"}, repr(reply))
+            check("the viewer's refused replace changed nothing",
+                  ask_state(op).get("rules") == ["Zebra rule", "Yak rule"])
+
+            current = ["Zebra rule", "Yak rule"]
+            invalid = (
+                ("a non-array list", {"t": "rules", "list": "nope"}, None),
+                ("a non-string entry", {"t": "rules", "list": ["fine", 7]}, 1),
+                ("an over-long entry", {"t": "rules", "list": ["x" * 121]}, 0),
+                ("a 51-entry list", {"t": "rules",
+                                     "list": [f"r{i}" for i in range(51)]}, 50),
+                ("a partial-bad list", {"t": "rules",
+                                        "list": ["fine", "x" * 121]}, 1),
+            )
+            for label, command, index in invalid:
+                op.send_json(command)
+                reply = recv_json(op)
+                check(f"{label} refuses with bad-field:list",
+                      reply == {"t": "rules", "ok": False,
+                                "reason": "bad-field:list"}, repr(reply))
+                check(f"{label} leaves the list unchanged",
+                      ask_state(op).get("rules") == current)
+
+            log_text = "\n".join(harness.logs)
+            check("the log names each offending index",
+                  all(f"rules refused: entry {index}" in log_text
+                      for index in (0, 1, 50)), log_text)
+            check("no refused rule text reaches the log",
+                  "x" * 121 not in log_text, "rule contents were logged")
+
+            with open(rules_file, encoding="utf-8") as handle:
+                persisted = json.load(handle)
+            check("the accepted list is persisted atomically at the env path",
+                  persisted == {"rules": ["Zebra rule", "Yak rule"]},
+                  repr(persisted))
+
+            op.send_json({"t": "rules", "list": []})
+            reply = recv_json(op)
+            check("an empty list is accepted",
+                  reply == {"t": "rules", "ok": True, "count": 0}, repr(reply))
+            check("an empty list clears the state's rules",
+                  ask_state(op).get("rules") == [])
+        finally:
+            op.close()
+            viewer.close()
+    finally:
+        harness.stop()
+        if previous is None:
+            os.environ.pop("TANKTOK_RULES_FILE", None)
+        else:
+            os.environ["TANKTOK_RULES_FILE"] = previous
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def main() -> int:
     started = time.monotonic()
     ports: list[int] = []
@@ -869,6 +972,7 @@ def main() -> int:
         run_runtime_harness()
         ports.append(run_listing_harness())
         ports.append(run_seat_harness())
+        run_rules_harness()
         for port in ports:
             check(f"port {port} is closed after cleanup",
                   not port_listening(port))

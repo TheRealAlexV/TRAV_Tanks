@@ -27,7 +27,9 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
                  settings ({hp, rounds_to_win, wind_mode});
                  ``event`` is one happening at a time and is omitted when there is
                  none. ``layout`` is always present, touched or not: panes read it
-                 from the frame they already parse. Sent at 4 Hz and whenever the
+                 from the frame they already parse. ``rules`` is the current
+                 operator-owned rules list as an array of strings in display
+                 order; an empty array means no rules. Sent at 4 Hz and whenever the
                  dict changes.
 
 Cell record, little endian, ``struct <HHI6B``, 14 bytes::
@@ -49,6 +51,14 @@ Client -> server, **text** WebSocket frames, one JSON object each:
     the named panes (unknown ids ignored) and answers with the resulting block.
     ``{"t":"layout","portrait":true}`` switches the game canvas to the portrait
     render mode (no in-canvas chrome; the field keeps the header/HUD rows).
+
+    Operator-only rules ticker: ``{"t":"rules","list":["...","..."]}`` replaces
+    the whole list and answers ``{"t":"rules","ok":true,"count":N}``; an invalid
+    list refuses the whole command with ``{"t":"rules","ok":false,
+    "reason":"bad-field:list"}``.  ``{"t":"rules"}`` with no ``list`` answers
+    ``{"t":"rules","ok":true,"list":[...]}``.  The list is operator-owned,
+    survives restart, and travels in every 0x03 state as ``rules`` (display
+    order; ``[]`` means no rules).
 
 ``i`` is the tank index from the state message, not the team.
 

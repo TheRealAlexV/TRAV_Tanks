@@ -29,7 +29,9 @@ Also covered, after the role split:
   11. a bridge socket with the right token fires, a wrong token cannot;
   12. seat/kick/credits/reset round-trip through the real Node bridge to the
       real SQLite ledger, observed in the next overlay payload;
-  13. a bridge that never answers yields ``bridge-timeout`` with no id leaked.
+  13. a bridge that never answers yields ``bridge-timeout`` with no id leaked;
+  14. an operator rules list lands in the next 0x03 frame and survives a real
+      server-process restart via ``TANKTOK_RULES_FILE`` in a temp dir.
 
 No third-party packages. Exit 0 on success.
 """
@@ -749,8 +751,98 @@ def test_bridge_timeout():
 
 
 # -- 13. log hygiene --------------------------------------------------------
+def test_rules_replace_and_restart():
+    print("\n14. rules: operator replace, next frame, restart reload")
+    tmpdir = tempfile.mkdtemp(prefix="m9-rules-")
+    rules_file = os.path.join(tmpdir, "rules.json")
+    env = dict(os.environ,
+               TANKTOK_RULES_FILE=rules_file,
+               TANKTOK_OPERATOR_TOKEN=TOKEN)
+    env.pop("TANKTOK_BRIDGE_TOKEN", None)
+    procs: list[subprocess.Popen] = []
+
+    def start_server() -> tuple[subprocess.Popen, int]:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "tanktok", "--host", "127.0.0.1",
+             "--port", str(port), "--mode", "two"],
+            cwd=str(ROOT / "game"), env=env,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        procs.append(proc)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise AssertionError("rules server exited during startup")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    return proc, port
+            except OSError:
+                time.sleep(0.05)
+        raise AssertionError("rules server never opened its port")
+
+    def stop(proc: subprocess.Popen) -> None:
+        proc.terminate()
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    try:
+        first, port = start_server()
+        c = WSClient("127.0.0.1", port, "/game?op=" + TOKEN)
+        try:
+            state = ask_state(c)
+            check("a missing rules file falls back to the pane's default list",
+                  state.get("rules") == list(opauth.DEFAULT_RULES),
+                  repr(state.get("rules")))
+            c.send_json({"t": "rules", "list": ["Alpha rule", "Beta rule"]})
+            reply = recv_json(c)
+            check("operator rules replace answers count",
+                  reply == {"t": "rules", "ok": True, "count": 2}, repr(reply))
+            state = ask_state(c)
+            check("the next 0x03 frame carries the new rules",
+                  state.get("rules") == ["Alpha rule", "Beta rule"],
+                  repr(state.get("rules")))
+            c.send_json({"t": "rules", "list": ["ok", 7]})
+            reply = recv_json(c)
+            check("a bad rules entry is refused the whole command",
+                  reply == {"t": "rules", "ok": False,
+                            "reason": "bad-field:list"}, repr(reply))
+            check("the refused rules command changed nothing",
+                  ask_state(c).get("rules") == ["Alpha rule", "Beta rule"])
+        finally:
+            c.close()
+        stop(first)
+        with open(rules_file, encoding="utf-8") as handle:
+            persisted = json.load(handle)
+        check("the list is persisted under the env path",
+              persisted == {"rules": ["Alpha rule", "Beta rule"]}, repr(persisted))
+
+        second, port2 = start_server()
+        c2 = WSClient("127.0.0.1", port2, "/game?op=" + TOKEN)
+        try:
+            c2.send_json({"t": "rules"})
+            reply = recv_json(c2)
+            check("a restarted server reloads the persisted list",
+                  reply == {"t": "rules", "ok": True,
+                            "list": ["Alpha rule", "Beta rule"]}, repr(reply))
+            check("the restarted state frame carries it too",
+                  ask_state(c2).get("rules") == ["Alpha rule", "Beta rule"])
+        finally:
+            c2.close()
+        stop(second)
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                stop(proc)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def test_log_hygiene(harnesses):
-    print("\n13. the logs never contain either token")
+    print("\n15. the logs never contain either token")
     for i, h in enumerate(harnesses):
         text = "\n".join(h.logs) + "".join(h.bridge_out)
         check(f"harness {i + 1} log is operator-token-free", TOKEN not in text,
@@ -782,6 +874,7 @@ def main() -> int:
         test_bridge_token()
         test_ledger_roundtrip()
         test_bridge_timeout()
+        test_rules_replace_and_restart()
         # A fresh harness whose log captures the whole auth path, then the check.
         h = Harness(token=TOKEN, bridge_token=BRIDGE_TOKEN)
         harnesses.append(h)

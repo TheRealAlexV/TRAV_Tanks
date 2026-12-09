@@ -19,9 +19,11 @@ aim / power / fire / shell.  Values are clamped, unknown tokens ignored.
 from __future__ import annotations
 
 import hmac
+import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 ENV = "TANKTOK_OPERATOR_TOKEN"
@@ -38,6 +40,34 @@ FLAG_BRIDGE = "--bridge-token"
 
 AIM_MIN, AIM_MAX = 2.0, 178.0
 POWER_MIN, POWER_MAX = 10.0, 100.0
+
+# Operator-owned rules ticker.  The server replaces the whole list; the pane
+# renders the strings in order.  Persisted so a restart keeps what the operator
+# last set.  The default wording is the list web/m/rules-data.js already shows.
+RULES_ENV = "TANKTOK_RULES_FILE"
+DEFAULT_RULES_FILE = Path("/opt/tanktok/data/rules.json")
+MAX_RULES = 50
+MAX_RULE_CHARS = 120
+DEFAULT_RULES = (
+    "Join: 1 coin seats you",
+    "Buy turns: 3 coins = 1 turn",
+    "Your turn: 30 seconds",
+    "The clock: max 60s",
+    "Miss it: the credit is spent",
+    "Rounds: 20 seconds later",
+    "Gifts: what each one buys",
+    "1,000 likes: special round",
+    "Steal: Future Encounter",
+    "Your tank: teal vs orange",
+)
+
+
+class BadRules(ValueError):
+    """The whole list is refused; ``index`` is the offending entry, if any."""
+
+    def __init__(self, why: str, index: int | None = None) -> None:
+        super().__init__(why)
+        self.index = index
 
 _SET = re.compile(r"^([ap]):(-?\d+(?:\.\d+)?)$")
 _NUM = re.compile(r"^-?\d+(?:\.\d+)?$")
@@ -104,6 +134,76 @@ def scrub(text: str, token: str | None) -> str:
     if not token:
         return text
     return str(text).replace(token, "<redacted>")
+
+
+def rules_path(environ=None, path=None) -> Path:
+    """The rules file: explicit path, ``TANKTOK_RULES_FILE``, then the default."""
+    environ = os.environ if environ is None else environ
+    return Path(path or _clean(environ.get(RULES_ENV)) or DEFAULT_RULES_FILE)
+
+
+def clean_rules(value) -> list[str]:
+    """Validate a replacement list; any bad entry refuses the whole list.
+
+    Entries are trimmed; an empty list is legal and means "no rules".  The
+    raised :class:`BadRules` names the offending index for the log line, never
+    for the wire.
+    """
+    if not isinstance(value, list):
+        raise BadRules("list is not an array")
+    if len(value) > MAX_RULES:
+        raise BadRules(f"list has {len(value)} entries (max {MAX_RULES})", MAX_RULES)
+    out: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str):
+            raise BadRules("entry is not a string", index)
+        text = item.strip()
+        if not 1 <= len(text) <= MAX_RULE_CHARS:
+            raise BadRules(f"entry must be 1..{MAX_RULE_CHARS} characters "
+                           "after trim", index)
+        out.append(text)
+    return out
+
+
+def load_rules(environ=None, path=None) -> list[str]:
+    """Read the persisted list; a missing file is the default list."""
+    target = rules_path(environ, path)
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return list(DEFAULT_RULES)
+    except OSError:
+        return list(DEFAULT_RULES)
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data = data.get("rules")
+        return clean_rules(data)
+    except (ValueError, BadRules, TypeError):
+        raise BadRules("rules file is not a valid rules list") from None
+
+
+def save_rules(rules: list[str], environ=None, path=None) -> Path:
+    """Atomically replace the persisted list (write temp, fsync, rename)."""
+    target = rules_path(environ, path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"rules": list(rules)}, ensure_ascii=False,
+                         separators=(",", ":"))
+    fd, temp = tempfile.mkstemp(prefix=".rules-", suffix=".tmp",
+                                dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+    return target
 
 
 def _clamp(value: float, low: float, high: float) -> float:
