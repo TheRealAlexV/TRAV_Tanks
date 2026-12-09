@@ -258,7 +258,7 @@ No tiers. **Every 1,000 new likes fires one Special Round.**
 
 Polled every frame and published as:
 
-- `state`, 4Hz plus on change: `{mode, phase, turn, round, wins, wind, map, selected_shell:{n,name}, finished, likesToNextSpecial, tanks:[{index, team, hp, max_hp, alive, ammo, charge}], viewers:[{..., credits, coins}], event:{kind, text, team, id, ms}}`. `wind` is a signed int, omitted between rounds; `event` is one happening at a time, id increasing per occurrence.
+- `state`, 4Hz plus on change: `{mode, phase, turn, round, wins, wind, map, selected_shell:{n,name}, finished, likesToNextSpecial, tanks:[{index, team, hp, max_hp, alive, ammo, charge}], viewers:[{..., credits, coins}], event:{kind, text, team, id, ms}, layout:{force, portrait, panes:{hud, players, notice, shells, rules}}, rules:[str]}`. `wind` is a signed int, omitted between rounds; `event` is one happening at a time, id increasing per occurrence. `rules` is the operator-owned ticker in display order (default 10 entries; empty array means none).
 - events: `shot_fired{index, angle, power, ammo}`, `tank_down{index}`, `round_over{winner}`, `match_over{winner}`, `special_round{}`, `shell_menu{viewer, page}`
 
 Round over from `scene.finished`/`scene.wiped`; match over from `session.over`.

@@ -52,6 +52,9 @@ PLAN_STATE_KEYS = {
     # (omitted between rounds, like wind) and the three server-owned operator
     # settings the frame documents in protocol.py.
     "aim", "power", "bots_on", "bot_cfg", "match_cfg",
+    # Added with the rules feature: the operator-owned rules ticker in display
+    # order, server truth so every pane reads the same list (never a banner).
+    "rules",
 }
 PLAN_TANK_KEYS = {"index", "team", "hp", "max_hp", "alive", "ammo", "charge"}
 
