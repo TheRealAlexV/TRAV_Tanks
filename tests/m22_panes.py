@@ -109,6 +109,9 @@ def main() -> int:
             check(f"{page} loads the shared renderer, not an inline fork",
                   '<script src="/m/players.js"></script>' in src
                   and "function render(m)" not in src, "")
+            check(f"{page} draws one full-width track, not half the pane",
+                  "grid-template-columns: 1fr;" in src
+                  and "grid-template-columns: 1fr 1fr" not in src, "")
             check(f"{page} carries no other team's header",
                   f"<b class=\"t{letter.lower()}\">{letter}</b>" in src, "")
 

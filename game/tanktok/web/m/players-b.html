@@ -8,12 +8,14 @@
 <link rel="stylesheet" href="/m/pane.css">
 <style>
 /* PLAYERS · TEAM B — who is seated and what they hold, one team only.
- * The single-team variant of players.html, drawn at 311.72 x 224: the same
- * 634 x 224 box cut down the middle, so one column fills exactly the width
- * the two-column page gave each team (287.42 of content after 12.15 px of
- * .pane padding either side). The one intentional divergence is the hide
- * rule in the renderer: this page is bound to its own team, so a disabled
- * or empty *other* team cannot blank it.
+ * The single-team variant of players.html, drawn in the same 634 x 224 box:
+ * one column spanning the whole pane, so the row, the head and the type scale
+ * are the full pane's (--u is clamp(27px, 4.26vw, 46px) and reads 27px at 634
+ * on both pages). The source is 634 wide and the scene item scales it down,
+ * exactly as it scales the two-column page; a narrower native page would have
+ * to be upscaled, which is what blurred the names. The one intentional
+ * divergence is the hide rule in the renderer: this page is bound to its own
+ * team, so a disabled or empty *other* team cannot blank it.
  *
  * 224px, 1 column x 4 rows, and the arithmetic is the whole story:
  *   head 42 (two rows of labels) + hairline 1 = 43
@@ -44,7 +46,8 @@
 
 .cols {
   display: grid;
-  /* One team, one column: the 1fr 1fr pair and its column-gap are gone. */
+  /* One team, one full-width column: the 1fr 1fr pair and its gap are gone,
+     so the single team spans the whole 634 px pane. */
   grid-template-columns: 1fr;
   height: 100%;
 }
