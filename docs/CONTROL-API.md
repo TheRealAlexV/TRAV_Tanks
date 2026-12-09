@@ -19,7 +19,7 @@ WebSocket upgrade (`wsserver.py:8-15`):
 | `GET /control` | operator console |
 | `GET /control?format=json` (or `Accept: application/json`) | console session listing: names and opaque ids, each with a single-use ticket; **requires the proxy auth header**; never a token |
 | `GET /renderer.js` | canvas renderer |
-| `GET /m/hud.html`, `/m/players.html`, `/m/notice.html`, `/m/shells.html`, `/m/rules.html` | portrait panes |
+| `GET /m/hud.html`, `/m/players.html`, `/m/players-a.html`, `/m/players-b.html`, `/m/notice.html`, `/m/shells.html`, `/m/rules.html` | portrait panes; `players-a/b` are the one-team players pane (`players.html?team=a|b` is the same page) |
 
 Static routes: `wsserver.py:83-96`. The upgrade is same-origin checked when the
 client sends `Origin` (`wsserver.py:31-33`); a browser on another site cannot

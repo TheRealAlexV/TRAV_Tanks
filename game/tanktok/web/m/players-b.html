@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tanktok · players</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/m/pane.css">
+<style>
+/* PLAYERS · TEAM B — who is seated and what they hold, one team only.
+ * The single-team variant of players.html, drawn at 311.72 x 224: the same
+ * 634 x 224 box cut down the middle, so one column fills exactly the width
+ * the two-column page gave each team (287.42 of content after 12.15 px of
+ * .pane padding either side). The one intentional divergence is the hide
+ * rule in the renderer: this page is bound to its own team, so a disabled
+ * or empty *other* team cannot blank it.
+ *
+ * 224px, 1 column x 4 rows, and the arithmetic is the whole story:
+ *   head 42 (two rows of labels) + hairline 1 = 43
+ *   four rows of 45.25 = 181
+ *   total 224, no air to give away
+ * A 45px row carries a 27px name with room above and below: the name's cap is
+ * 19, so two rows of ink are 45 apart and cannot touch. Credits and coins are
+ * inline on the same row, right-aligned, because a second line does not exist.
+ *
+ * The head used to be one line that bled "TEAM A 3/3 6 SEATED" into a fourth
+ * thing nobody could read. It is now two rows:
+ *   TEAM A ..................... WINS 2
+ *   ♥♥♡ ........................ 4/4 SEATED
+ * The three hearts are the tank's health (the crop the owner sent showed the
+ * third icon at 1.2:1 - a hollow ring you could not see; both filled and empty
+ * now carry the team colour at full contrast). WINS is digits, not a filled
+ * blob and a hollow ring, and sits at the same 1em figure size as the HUD
+ * score so the two agree. Every label is a solid colour, never opacity.
+ *
+ * Anything past four a side is clipped, but the seated count reads the true
+ * number, so a full team never looks like a short one.
+ */
+.pane {
+  --pc: #5ae6a0;
+  --u: clamp(27px, 4.26vw, 46px);
+  padding: 0 .45em;
+}
+
+.cols {
+  display: grid;
+  /* One team, one column: the 1fr 1fr pair and its column-gap are gone. */
+  grid-template-columns: 1fr;
+  height: 100%;
+}
+.col {
+  --tc: var(--a);
+  display: grid;
+  grid-template-rows: 52px 1px 1fr;
+  min-height: 0;
+}
+.col.b { --tc: var(--b); }
+
+/* Two label rows inside the 42px head. */
+.head {
+  display: grid;
+  grid-template-rows: auto auto;
+  height: 52px;
+  align-content: center;
+  row-gap: 1px;
+}
+.hline { display: flex; align-items: baseline; gap: .35em; min-width: 0; }
+.head b { font-size: .74em; font-weight: 700; line-height: 1; color: var(--tc); }
+.wins, .seats {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: .3em;
+}
+/* The WINS figure, one type scale with the HUD score (1em). */
+.wins b { font-size: 1em; color: var(--ink); }
+.seats b { font-size: .74em; color: var(--ink); }
+.seats .cap { font-size: .74em; font-weight: 700; color: var(--ink-2); }
+.seats .micro { color: var(--ink-2); }
+
+/* Tank health as three pips: filled for a point left, an outlined ring for a
+   lost one. Both are the team colour / warm grey at full contrast, so the third
+   icon is never invisible. */
+.hp { display: inline-flex; align-items: center; gap: .24em; }
+.hp i {
+  display: inline-block;
+  width: .62em;
+  height: .62em;
+  border-radius: 50%;
+  border: max(1px, .075em) solid var(--tc);
+  box-sizing: border-box;
+}
+.hp i.full { background: var(--tc); }
+.hp i.empty { background: transparent; border-color: var(--ink-2); }
+
+.hair {
+  height: 1px;
+  background: var(--tc);
+  opacity: .3;
+}
+
+.rows { display: grid; grid-template-rows: repeat(4, 1fr); min-height: 0; }
+.row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: .5em;
+  padding-left: .5em;
+  min-height: 0;
+}
+.row .nm {
+  font-size: 1em;
+  font-weight: 700;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Turn credits: the primary spendable count, in the team colour. */
+.row .cr { display: inline-flex; align-items: baseline; gap: .14em; color: var(--tc); }
+.row .cr b { font-size: 1em; font-weight: 700; line-height: 1; }
+/* Nothing to spend is a fact worth muting, not a colour. */
+.row .cr.zero b { color: var(--ink-3); }
+/* Coins: the wallet, smaller and neutral, marked so the two numbers never blur
+   into one. */
+.row .coin { display: inline-flex; align-items: baseline; gap: .1em; color: var(--ink-2); }
+.row .coin b { font-size: .74em; font-weight: 700; line-height: 1; }
+.row .coin small { font-size: .74em; font-weight: 700; color: var(--ink-3); }
+
+/* The player on the clock: their name takes the team colour and a 2px tick
+   marks the row. A tick, not a highlight - nothing gets a fill. */
+.row.on .nm { color: var(--tc); }
+.row.on::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: var(--rule);
+  background: var(--tc);
+}
+
+/* Staggered entrance, first paint only; later frames arrive without moving. */
+body.first .row {
+  animation: rise .45s cubic-bezier(.2, .85, .2, 1) both;
+  animation-delay: calc(var(--i) * 35ms);
+}
+
+/* ---- one box, no fallbacks ----------------------------------------------
+   The page is drawn for 634 x 224. A narrower crop cannot hold eight names at
+   the floor, and shrinking the type to fit is the bug this revision removes,
+   so there is no second layout to rot: the page keeps its sizes and clips. */
+</style>
+</head>
+<body data-pane="players" data-team="1">
+<div class="pane" id="pane">
+  <div class="cols">
+    <section class="col b" data-team="1">
+      <div class="head">
+        <div class="hline">
+          <span class="micro">TEAM</span><b class="tb">B</b>
+          <span class="wins"><span class="micro">WINS</span><b class="fig" data-wins>0</b></span>
+        </div>
+        <div class="hline">
+          <span class="hp" data-hp aria-label="tank health"></span>
+          <span class="seats"><b class="fig" data-count>0</b><span class="cap">/4</span><span class="micro">SEATED</span></span>
+        </div>
+      </div>
+      <div class="hair"></div>
+      <div class="rows" data-rows></div>
+    </section>
+  </div>
+</div>
+<script src="/m/mstate.js"></script>
+<script src="/m/players.js"></script>
+</body>
+</html>

@@ -77,6 +77,8 @@ Python 3 and Node `>=22` (the bridge has zero npm dependencies).
    - `http://127.0.0.1:8090/` — the live field.
    - `http://127.0.0.1:8090/m/hud.html`, `/m/players.html`, `/m/notice.html`,
      `/m/shells.html`, `/m/rules.html` — portrait panes.
+   - `/m/players-a.html` and `/m/players-b.html` — the same players pane holding
+     one team only (identical to `/m/players.html?team=a` / `?team=b`).
    - `http://127.0.0.1:8090/control?op=dev` — operator console. The token is
      also accepted as the first WebSocket frame.
 
