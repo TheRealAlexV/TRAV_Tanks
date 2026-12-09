@@ -68,11 +68,7 @@ BOXES = {
     "hud":    (14, 448, 634, 40),
     "players": (14, 488, 634, 224),
     "shells": (14, 448, 634, 264),
-    # The rules source is a native 634x140 five-row list; the scene item scales
-    # it to 576x127 (0.9085, aspect preserved) and places it on the canvas.
-    # The page sizes its rows from its own box, so it is captured at the slot
-    # it is placed in and composited 1:1 like every other pane.
-    "rules":  (72, 577, 576, 127),
+    "rules":  (14, 712, 634, 44),
 }
 PANE_URL = {
     "hud": "/m/hud.html", "players": "/m/players.html", "notice": "/m/notice.html",
@@ -90,12 +86,9 @@ GAME_SCALE = (round(BOXES["game"][2] / GAME_SRC[0], 5),
               round(BOXES["game"][3] / GAME_SRC[1], 5))
 assert GAME_SCALE == (0.88056, 0.87963), GAME_SCALE
 # Five rows of 26 px plus 5 px air top and bottom.
-RULES_SRC = (634, 140)
-assert RULES_SRC == (634, 5 * 26 + 10), RULES_SRC
-# The pane sizes its rows from its own box (5 rows of (height - 10) / 5), so
-# capturing it at its 576x127 scene slot renders the five rows a viewer sees,
-# with no CSS scaling step to approximate.
-assert BOXES["rules"][2:] == (576, 127), BOXES["rules"]
+# The rules pane sizes its rows from its own box, so this portrait slot is one
+# row (floor((44 - 10) / 26) = 1) of 34 px: the old single-line rules.
+assert BOXES["rules"] == (14, 712, 634, 44), BOXES["rules"]
 
 ROSTER = [
     {"name": "@MARCUS", "team": 0, "credits": 120, "seat": 0},
@@ -306,15 +299,8 @@ def stats(path: Path) -> dict:
             "edges32": edges32}
 
 
-def diff(a: Path, b: Path, only=None, outside=None) -> dict:
+def diff(a: Path, b: Path) -> dict:
     A, B = Image.open(a).convert("RGBA"), Image.open(b).convert("RGBA")
-    if only:
-        A, B = A.crop(only), B.crop(only)
-    if outside:
-        # Blank one box in both so the rest of the canvas keeps the strict
-        # 1/255 bar; the box itself is measured separately.
-        for im in (A, B):
-            ImageDraw.Draw(im).rectangle(outside, fill=(0, 0, 0, 0))
     d = ImageChops.difference(A, B)
     chans = [d.getchannel(c) for c in "RGBA"]
     any_mask = chans[0]
@@ -552,17 +538,8 @@ def main() -> int:
     pasted_a.save(fA)
     fB = TMP / "pasted-b.png"
     pasted_b.save(fB)
-    # The rules pane is the one box that animates on its own clock and is an
-    # iframe in the harness; Chromium rasterises its text in that layer with
-    # slightly different antialiasing (measured max 7/255), so its box gets a
-    # small tolerance while every other pixel keeps the 1/255 bar. Its layout
-    # is asserted separately: five whole rows, frozen at row 0.
-    rr = BOXES["rules"]
-    RULES_RECT = (rr[0], rr[1], rr[0] + rr[2], rr[1] + rr[3])
-    dA = diff(fA, shots_dir / "composite-a.png", outside=RULES_RECT)
-    dB = diff(fB, shots_dir / "composite-b.png", outside=RULES_RECT)
-    dAr = diff(fA, shots_dir / "composite-a.png", only=RULES_RECT)
-    dBr = diff(fB, shots_dir / "composite-b.png", only=RULES_RECT)
+    dA = diff(fA, shots_dir / "composite-a.png")
+    dB = diff(fB, shots_dir / "composite-b.png")
     rules_rows = text_rows(shots_dir / "rules.png")
 
     pasted_a.save(ART / "layout-composite.png", optimize=True)
@@ -619,8 +596,7 @@ def main() -> int:
           f"bottom row {rows['hud']['edges32']['bottom']} px is the 2px rule")
     sh = stats(shots_dir / "shells-b.png")["bbox32"]
     print(f"picker   ink ends at row {sh[3]} of {BOXES['shells'][3]} "
-          f"({BOXES['shells'][3] - sh[3]} px above the source seam; the rules "
-          f"item now starts at y{BOXES['rules'][1]})")
+          f"({BOXES['shells'][3] - sh[3]} px above the rules seam at 712)")
     print()
     print(f"shells open  {open_px}   closed {closed['painted']}   "
           f"(the picker's two states)")
@@ -630,28 +606,21 @@ def main() -> int:
         print(f"  {p:8} with picker open: {v['painted']} px (empty state {v['empty']}) - {where}")
     print()
     print("composite vs single-page render, 720x1280:")
-    for label, d in (("pack A (live)", dA), ("pack B (picker)", dB),
-                     ("rules box A", dAr), ("rules box B", dBr)):
+    for label, d in (("pack A (live)", dA), ("pack B (picker)", dB)):
         print(f"  {label:16} identical {d['identical']}/{d['total']}  "
               f"differ by 1: {d['different']}  differ by >1: {d['over_1']}  "
               f"max delta {d['max_delta']}  bbox {d['bbox']}")
-    print(f"  rules rows in the slot: {rules_rows} (rows whole, no clip)")
+    print(f"  rules rows in the 44 px slot: {rules_rows} (one whole row)")
     print()
     print("elements outside their box / text clipped by its element:")
     for name in ("game", "notice", "hud", "players", "shells", "rules"):
         print(f"  {name:8} over: {over_list(rows[name]['m'])}")
         print(f"  {'':8} cut : {cut_list(rows[name]['m'])}")
 
-    band = 756 - 163
+    band = BOXES["rules"][1] + BOXES["rules"][3] - BOXES["game"][1]
     used = BOXES["game"][3] + BOXES["hud"][3] + BOXES["players"][3] + BOXES["rules"][3]
     print()
-    # The rules list is a scaled scene item (576x127 from a 634x140 source) at
-    # the slot the scene lane gave it, not a native band row. Its slot overlaps
-    # the players block in these canvas coordinates; that is the scene's
-    # arrangement to make, so it is reported, not asserted here.
-    print(f"band 163..756 = {band} px; field+hud+players+rules {used} px; "
-          f"slack {band - used} px (rules item {BOXES['rules'][2]}x{BOXES['rules'][3]} "
-          f"@{BOXES['rules'][0]},{BOXES['rules'][1]} from {RULES_SRC[0]}x{RULES_SRC[1]})")
+    print(f"band 163..756 = {band} px; stack {used} px; slack {band - used} px")
 
     report = {
         "canvas": list(CANVAS),
@@ -694,13 +663,12 @@ def main() -> int:
     hud_air = rows["hud"]["bbox32"][1] >= 4 and rows["hud"]["edges32"]["bottom"] > 0
     # The picker's lattice reaches the bottom of its own box.
     shells_seam = sh[3] >= BOXES["shells"][3] - 1
-    # Five whole rows in the slot, and its own box matches the iframe render.
-    rules_five = rules_rows == 5
-    rules_aa = dAr["max_delta"] <= 8 and dBr["max_delta"] <= 8
+    # The 44 px portrait slot shows exactly one row.
+    rules_one = rules_rows == 1
 
     ok = (rows["game"]["painted"] > 0 and rows["game"]["empty_ink"] == 0
           and game_fits and notice_ellipsis and rules_runs and hud_air and shells_seam
-          and rules_five and rules_aa
+          and rules_one
           and rows["notice"]["painted"] > 0 and rows["hud"]["painted"] > 0
           and rows["players"]["painted"] > 0 and rows["rules"]["painted"] > 0
           and open_px > 0

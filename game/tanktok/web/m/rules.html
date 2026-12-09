@@ -7,23 +7,22 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/m/pane.css">
 <style>
-/* RULES — a five-row window onto the rule list.
+/* RULES — a window onto the rule list, sized by the pane.
  *
- * One line per rule, five lines visible, 26 px apart. The type is the same
- * recipe the single-line ticker used: a zero-padded number, a hairline, an
- * uppercase kicker and the fact in regular weight, all mono and on the warm
- * ink. Five rules fit on the picture without a second, longer presentation, so
- * the whole set is readable at a glance; more than five scrolls one row at a
- * time.
+ * One line per rule, 26 px apart. The type is the same recipe the single-line
+ * ticker used: a zero-padded number, a hairline, an uppercase kicker and the
+ * fact in regular weight, all mono and on the warm ink. Whatever fits is
+ * readable at a glance; a longer list scrolls one row at a time.
  *
- * Native box: 634 x 140 = 5 rows of 26 (130) + 5 px air top and bottom. The
- * OBS scene item carries this source scaled to 576 x 127 (0.9085). The page
- * reads its own box, as the rest of the set does: the row height is
- * (height - 10) / 5, which is exactly 26 px at 634 x 140 and 23.4 px at the
- * 576 x 127 slot, so five whole rows fit either way with no clip.
+ * The row count follows the pane's own box, not a constant: rows =
+ * floor((height - 10) / 26), at least 1. The portrait slot, 634 x 44, is one
+ * row of 34 px — the old single-line rules, same number, kicker and fact — and
+ * a taller slot (634 x 140) is five rows of 26. The 10 px is 5 px air top and
+ * bottom. Whatever the count, a list longer than the window scrolls one row at
+ * a time and wraps invisibly.
  *
  * Timing: each row holds 2.5 s, then slides to the next in 450 ms. A viewer
- * who looks up mid-slide still gets five whole lines, never a smear: the list
+ * who looks up mid-slide still gets whole lines, never a smear: the list
  * moves as discrete rows, not as a continuously crawling tape. At the end the
  * track walks onto a clone of row 0, then snaps back invisibly (same pixels),
  * so the wrap has no visible cut.
@@ -39,9 +38,13 @@
  * centred NO RULES SET line rather than a blank pane.
  */
 .pane {
-  --u: clamp(20px, 3.47vw, 34px);   /* 22 px at 634 wide, 20 px at 576 */
-  --row-h: calc((100vh - 10px) / 5); /* 26 px at 140 tall, 23.4 at 127 */
-  --rows: 5;
+  /* JS sets --rows and --row-h from the pane's height before the first paint:
+     (height - 10) / rows, with rows = floor((height - 10) / 26), min 1. */
+  --row-h: 26px;
+  --rows: 1;
+  /* Type rides the row: 27 px in the 44 px slot (the old single line), 22 px
+     in a 26 px row. */
+  --u: clamp(20px, calc(var(--row-h) * .85), 27px);
   --pc: #ff526c;
   padding-block: 5px;
 }
@@ -111,7 +114,6 @@
   const T = window.TankTok;
   const params = T.params;
 
-  const VISIBLE = 5;
   const HOLD = 2500;             /* readable pause on each row */
   const MOVE = 450;              /* one discrete slide, no crawl */
   const CYCLE = HOLD + MOVE;
@@ -132,6 +134,7 @@
 
   const rowsEl = document.getElementById('rows');
   const track = document.getElementById('track');
+  const paneEl = document.querySelector('.pane');
 
   /* A rule is a display pair: an optional kicker and the fact. The frame
      carries strings, so a string that already reads "KICKER · fact" is split
@@ -167,11 +170,19 @@
   let t0 = 0;
   let lastSig = null;
   let built = false;
-  /* The row height is the pane's own: 26 px at 634x140, 23.4 at the 576x127
-     scene slot. Measure it rather than assume the native 26. */
+  /* The window is the pane's own: floor((height - 10) / 26) rows, at least 1,
+     with the row height sharing that height out. 634x44 -> one 34 px row (the
+     old single line); 634x140 -> five 26 px rows. */
   let rowH = 26;
-  function measure() { rowH = rowsEl.clientHeight / VISIBLE; }
-  addEventListener('resize', () => { measure(); if (built && N > VISIBLE) t0 = performance.now(); });
+  let visible = 1;
+  function measure() {
+    const h = paneEl.clientHeight;
+    visible = Math.max(1, Math.floor((h - 10) / 26));
+    rowH = (h - 10) / visible;
+    paneEl.style.setProperty('--rows', visible);
+    paneEl.style.setProperty('--row-h', rowH + 'px');
+  }
+  addEventListener('resize', () => { measure(); if (built && N > visible) t0 = performance.now(); });
 
   function build(items) {
     N = items.length;
@@ -194,9 +205,9 @@
       rowsEl.querySelector('.empty').remove();
     }
     let html = items.map((it, i) => rowHTML(it, i + 1)).join('');
-    if (N > VISIBLE) {
-      /* Clones of the first five make the wrap pixel-identical at the seam. */
-      html += items.slice(0, VISIBLE).map((it, i) => rowHTML(it, i + 1)).join('');
+    if (N > visible) {
+      /* Clones of the first window make the wrap pixel-identical at the seam. */
+      html += items.slice(0, visible).map((it, i) => rowHTML(it, i + 1)).join('');
     }
     track.innerHTML = html;
     track.style.transform = 'translateY(0)';
@@ -208,7 +219,7 @@
   function frame() {
     requestAnimationFrame(frame);
     if (!built || N === 0) return;
-    if (N <= VISIBLE) { track.style.transform = 'translateY(0)'; return; }
+    if (N <= visible) { track.style.transform = 'translateY(0)'; return; }
     const el = performance.now() - t0;
     const k = Math.floor(el / CYCLE);
     const f = el - k * CYCLE;
