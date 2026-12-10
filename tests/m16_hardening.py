@@ -175,9 +175,18 @@ def test_console_auth_without_url_token() -> None:
           re.search(r't:\s*"auth"\s*,\s*session:\s*cred\.session\s*,\s*'
                     r'ticket:\s*cred\.ticket', page) is not None,
           "no { t: 'auth', session, ticket } frame")
-    check("no credential assigned into location.href/search",
-          re.search(r'location\.(?:href|search)\s*=', page) is None,
-          "page assigns location.href or location.search")
+    # The token must never travel in a query string, where it would reach the
+    # server, the access log and any Referer. A fragment is allowed: it is not
+    # sent anywhere, and the page it opens (/play) wipes it on load with
+    # history.replaceState. So the guard forbids query/href navigation carrying
+    # the token, not every navigation.
+    check("no credential assigned into location.search",
+          re.search(r'location\.search\s*=', page) is None,
+          "page assigns location.search")
+    href_nav = re.findall(r'location\.href\s*=\s*([^;\n]+)', page)
+    check("no credential in a location.href query string",
+          all('?' not in h for h in href_nav),
+          f"location.href query assignment: {href_nav}")
     check("no credential written to web storage",
           re.search(r'(?:local|session)Storage\.setItem', page) is None,
           "page calls localStorage/sessionStorage.setItem")
