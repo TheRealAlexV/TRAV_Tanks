@@ -273,6 +273,7 @@
 
     return {
       play, resume, setMuted,
+      debug: DEBUG,
       isMuted: () => muted,
       peak: () => peak,
       debugFrame: (phase) => { if (DEBUG) { dbg.frames += 1; dbg.phase = String(phase || ''); publish(); } },
@@ -285,21 +286,27 @@
     };
   })();
 
-  const toggle = document.createElement('button');
-  toggle.type = 'button';
-  toggle.id = 'sfx-toggle';
-  toggle.textContent = sfx.isMuted() ? 'SFX OFF' : 'SFX ON';
-  toggle.setAttribute('aria-pressed', sfx.isMuted() ? 'true' : 'false');
-  toggle.setAttribute('aria-label', 'sound effects');
-  toggle.style.cssText =
-    'position:fixed;right:6px;bottom:6px;z-index:20;margin:0;padding:2px 6px;' +
-    'font:10px/1.2 monospace;color:#8fd6c8;background:rgba(0,0,0,.55);' +
-    'border:1px solid #2b4a44;border-radius:3px;opacity:.4;cursor:pointer;' +
-    'letter-spacing:.04em;';
-  toggle.addEventListener('pointerenter', () => { toggle.style.opacity = '.9'; });
-  toggle.addEventListener('pointerleave', () => { toggle.style.opacity = '.4'; });
-  toggle.addEventListener('click', (e) => { e.stopPropagation(); sfx.setMuted(!sfx.isMuted()); });
-  document.body.appendChild(toggle);
+  // The mute button is a debug affordance, not part of the broadcast: the
+  // stream page is an OBS browser source, so a fixed button at the bottom
+  // right would paint on the canvas (and inside the notice strip). Only
+  // ?sfxdebug=1 draws it.
+  const toggle = sfx.debug ? document.createElement('button') : null;
+  if (toggle) {
+    toggle.type = 'button';
+    toggle.id = 'sfx-toggle';
+    toggle.textContent = sfx.isMuted() ? 'SFX OFF' : 'SFX ON';
+    toggle.setAttribute('aria-pressed', sfx.isMuted() ? 'true' : 'false');
+    toggle.setAttribute('aria-label', 'sound effects');
+    toggle.style.cssText =
+      'position:fixed;right:6px;bottom:6px;z-index:20;margin:0;padding:2px 6px;' +
+      'font:10px/1.2 monospace;color:#8fd6c8;background:rgba(0,0,0,.55);' +
+      'border:1px solid #2b4a44;border-radius:3px;opacity:.4;cursor:pointer;' +
+      'letter-spacing:.04em;';
+    toggle.addEventListener('pointerenter', () => { toggle.style.opacity = '.9'; });
+    toggle.addEventListener('pointerleave', () => { toggle.style.opacity = '.4'; });
+    toggle.addEventListener('click', (e) => { e.stopPropagation(); sfx.setMuted(!sfx.isMuted()); });
+    document.body.appendChild(toggle);
+  }
 
   window.addEventListener('pointerdown', sfx.unlock, true);
   window.addEventListener('keydown', sfx.unlock, true);
