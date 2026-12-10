@@ -12,6 +12,8 @@ Routes:
                      text-free frames for this client only, ?portrait=0 pins it
                      to landscape regardless of the operator layout default)
     GET /control     control.html, the operator console
+    GET /play        play.html, the operator test-play page (mouse or phone;
+                     it drives one tank through takeover, never the ledger)
     GET /renderer.js renderer.js'
 
 Operator auth: a socket is an operator when it presents the configured token,
@@ -23,11 +25,12 @@ behind nginx every peer is the gateway.  With no token configured no socket is
 an operator at all: the server is closed, not open, and local development
 passes ``--operator-token``.
 
-Roles: every socket starts as ``viewer`` (read-only).  ``aim``/``power``/``fire``/
-``unseat`` are accepted from ``operator`` and from the ``bridge`` socket, which
-presents ``TANKTOK_BRIDGE_TOKEN`` in ``{"t":"auth","role":"bridge","token":...}``.
-No role, no control: an unconfigured bridge token no longer makes viewers
-controllers.  Ledger commands (``seat``/``kick``/``credits``/``reset``) are
+Roles: every socket starts as ``viewer``, which may read the grid and the state
+and nothing else.  ``aim``/``power``/``fire``/``unseat`` are accepted from
+``operator`` only, and from the ``bridge`` socket, which presents
+``TANKTOK_BRIDGE_TOKEN`` in ``{"t":"auth","role":"bridge","token":...}``.
+No role, no control: an unconfigured bridge token never makes a viewer a
+controller.  Ledger commands (``seat``/``kick``/``credits``/``reset``) are
 relayed to that bridge as ``{"t":"control","id":n,...}`` and answered with
 ``{"t":"control_result",...}``.
 
@@ -100,6 +103,9 @@ STATIC = {
     "/overlay.js": "overlay.js",
     "/control": "control.html",
     "/control.html": "control.html",
+    "/play": "play.html",
+    "/play.html": "play.html",
+    "/play.js": "play.js",
 }
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -136,8 +142,9 @@ MAX_TICKETS = 64               # live tickets; older ones are pruned on mint
 # Operator commands change the game.  Authorisation is by token (see
 # ``operator.py``), never by peer address: through the nginx proxy every peer is
 # the CT gateway, so an address check would refuse the panel and cannot tell a
-# LAN viewer from the operator.  Ordinary viewers may only aim, power and fire
-# the tank whose turn it is, and only while no operator has taken it over.
+# LAN viewer from the operator.  A viewer, whoever it is, may not aim, set power
+# or fire at all: those three are accepted from an ``operator`` or ``bridge``
+# socket only, and a viewer's command is refused with ``refused-role``.
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
@@ -628,7 +635,7 @@ class Server:
         return cfg
 
     def _human_drive(self, index: int | None) -> None:
-        """A viewer took this tank's seat for this turn: bench its bot."""
+        """An operator took this tank's seat for this turn: bench its bot."""
         if index is None or not 0 <= index < len(self._bots):
             return
         if self._bot_attached[index]:
@@ -699,6 +706,22 @@ class Server:
             else f"bot: tank {index} skip forced (stall, {dropped} stale control dropped)"
         )
         return True
+
+    def _seat_back(self, index: int) -> None:
+        """Hand a taken-over tank back to its bot, this turn included.
+
+        Clearing ``takeover`` alone only lets the bot back in at the next turn
+        boundary, so a released tank stayed undriven for the rest of its turn
+        and the stall watchdog had to force a skip. The bot keeps its own
+        per-turn stage, so re-attaching here simply lets it finish the turn it
+        had already started.
+        """
+        if not 0 <= index < len(self._bot_attached):
+            return
+        self._bench_key.pop(index, None)
+        if not self._bot_attached[index]:
+            self._bot_attached[index] = True
+            self.log(f"bot: tank {index} re-attached (operator released it)")
 
     def _bot_runtime(self, now: float) -> None:
         """Step every attached bot once, and hand a seat back at the next turn."""
@@ -1808,9 +1831,12 @@ class Server:
             self._human_drive(index)
             return {"ok": True, "takeover": index}
         if kind == "release":
+            tank = self.takeover
             self.takeover = None
             self.takeover_owner = None
-            return {"ok": True, "takeover": None}
+            if tank is not None:
+                self._seat_back(tank)
+            return {"ok": True, "takeover": None, "release": tank}
         if kind == "inject":
             return self._inject(command)
         if kind == "mode":
@@ -2116,8 +2142,8 @@ class Server:
             applied.append("fire")
         if not applied:
             return {"ok": False, "reason": "not-aiming", "index": index}
-        # The operator drove this tank through the same seam a viewer uses, so the
-        # bot must sit the rest of the turn out (B2's hand-over rule).
+        # The operator drove this tank through the same control seam the bridge
+        # uses, so the bot must sit the rest of the turn out (B2's hand-over rule).
         self._human_drive(index)
         return {"ok": True, "index": index, "applied": applied, "parsed": parsed}
 
@@ -2252,7 +2278,8 @@ class Server:
         # of sight, so refuse it and say "paused".
         if self.paused:
             return self._refuse_control(client, command, index, "paused")
-        # A viewer may only steer while no operator has taken the tank over.
+        # A viewer's steering is refused before this point, so only an operator
+        # or the bridge reaches here; a takeover still pins it to one tank.
         if client is not None and not client.operator and self.takeover is not None:
             return self._refuse_control(client, command, index, "takeover")
         if client is not None and client.operator and self.takeover is not None \

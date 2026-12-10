@@ -19,6 +19,8 @@
   }
   .bar .eyebrow { margin-right: auto; }
   .pill { border: 1px solid var(--edge); padding: 1px 5px; font-size: 9px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+  .pill.link { text-decoration: none; cursor: pointer; }
+  .pill.link:hover { color: var(--a-pale); border-color: var(--a-mid); }
   .pill[data-ok="true"] { color: var(--a); border-color: var(--a-mid); }
   .pill[data-ok="false"] { color: var(--b); border-color: var(--b-mid); }
 
@@ -286,6 +288,7 @@
     <span class="pill" id="role" data-ok="false">viewer</span>
     <span class="pill" id="bridge" data-ok="false">bridge none</span>
     <span class="pill" id="paused" hidden data-ok="false">paused</span>
+    <a class="pill link" id="to-play" href="/play" title="drive one tank by hand, no coins">test play →</a>
     <button id="disconnect" type="button" hidden>disconnect</button>
   </div>
 
@@ -2261,11 +2264,21 @@
 
   $("drive-aim").addEventListener("click", function () {
     var i = takeoverTank();
-    send({ t: "aim", i: i, a: num("aim") });
+    // power is read here too: a single aim carries the angle and the power the
+    // game stages for the shot, so the #pow field is live on this path.
+    send({ t: "aim", i: i, a: num("aim"), p: num("pow") });
   });
   $("drive-fire").addEventListener("click", function () {
     var i = takeoverTank();
-    send({ t: "fire", i: i });
+    send({ t: "fire", i: i, a: num("aim"), p: num("pow") });
+  });
+  $("to-play").addEventListener("click", function (ev) {
+    // The token, when this page was opened with ?op=, travels in the fragment:
+    // a fragment is not sent to the server, not in a Referer, not in a log.
+    if (cred && cred.token) {
+      ev.preventDefault();
+      location.href = "/play#op=" + encodeURIComponent(cred.token);
+    }
   });
   $("eff-heal").addEventListener("click", function () {
     send({ t: "effect", kind: "heal", i: num("eff-i"), amount: num("eff-amount") });

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tanktok test play</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/overlay.css">
+<style>
+  /* Test-play page: the live arena on top, controls at the bottom. Colours come
+     from overlay.css so this page is the same object as the console; only the
+     layout is local. Nothing here touches the renderer: /renderer.js paints the
+     canvas from its own viewer socket exactly as it does for OBS. */
+  html, body { overflow: hidden; background: #000; }
+  body {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    height: 100%;
+    touch-action: manipulation;
+  }
+  #banner {
+    padding: 6px 10px;
+    font-size: 12px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: #05090f;
+    background: var(--a);
+    border-bottom: 1px solid var(--a-mid);
+  }
+  #banner[data-driving="false"] { background: var(--edge); color: var(--a-pale); }
+  #banner[data-driving="off"] { background: var(--b-mid); color: #fff; }
+
+  #arena {
+    display: flex; align-items: center; justify-content: center;
+    min-height: 0; min-width: 0; background: #000; overflow: hidden;
+  }
+  /* object-fit keeps the 720x396 grid on its exact pixel ratio inside any
+     window. Sizing the canvas by percentage (max-width/max-height) makes its
+     height depend on its own intrinsic size, which a live canvas resizes
+     under, so the box is a fixed 100% and the bitmap fits inside it. */
+  #panel {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: #000;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+  }
+
+  #bar {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background: var(--ground);
+    border-top: 1px solid var(--edge);
+  }
+  #status {
+    display: flex; flex-wrap: wrap; gap: 4px 12px;
+    font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--faint);
+  }
+  #status b { color: var(--text); font-variant-numeric: tabular-nums; }
+  #s-msg { flex: 1 1 100%; color: var(--dim); text-transform: none; letter-spacing: 0; }
+  #s-msg[data-kind="refused"] { color: var(--b-pale); font-weight: 700; }
+
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .row > label { min-width: 42px; font-size: 10px; letter-spacing: .12em;
+                 text-transform: uppercase; color: var(--faint); }
+
+  button {
+    font: inherit; color: var(--text);
+    background: var(--ground-deep);
+    border: 1px solid var(--edge);
+    border-radius: 0;
+    padding: 0 10px;
+    min-height: 44px;
+    min-width: 44px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--a-mid); color: var(--a-pale); }
+  button:disabled { opacity: .38; cursor: default; }
+
+  .team { flex: 0 0 auto; font-size: 20px; font-weight: 700; padding: 0 18px; }
+  .team[data-team="0"] { color: var(--a); border-color: var(--a-mid); }
+  .team[data-team="1"] { color: var(--b); border-color: var(--b-mid); }
+  .team[aria-pressed="true"] { background: var(--edge-soft); box-shadow: inset 0 -3px 0 currentColor; }
+
+  #fire {
+    flex: 1 1 160px; min-height: 64px;
+    font-size: 22px; font-weight: 700; letter-spacing: .18em;
+    color: #fff; background: var(--b-mid); border-color: var(--b);
+  }
+  #fire:disabled { background: var(--ground-deep); color: var(--faint); }
+  #release { flex: 0 0 auto; font-size: 12px; letter-spacing: .1em; text-transform: uppercase; }
+
+  input[type="range"] {
+    flex: 1 1 120px; min-width: 80px; height: 44px;
+    accent-color: var(--a);
+    background: transparent;
+  }
+  .step { min-width: 44px; font-size: 16px; }
+  output {
+    min-width: 68px; text-align: right;
+    font-size: 13px; font-variant-numeric: tabular-nums; color: var(--a-pale);
+  }
+  output[data-live="false"] { color: var(--faint); }
+
+  @media (max-width: 560px) {
+    #banner { font-size: 10px; letter-spacing: .04em; }
+    .team { padding: 0 14px; }
+    #fire { min-height: 72px; font-size: 20px; }
+    .row > label { min-width: 34px; font-size: 9px; }
+  }
+</style>
+</head>
+<body data-link="down">
+  <div id="banner" data-driving="false" role="status" aria-live="polite">test play · connecting</div>
+
+  <main id="arena">
+    <canvas id="panel" width="720" height="396"></canvas>
+  </main>
+
+  <section id="bar" aria-label="test play controls">
+    <div id="status">
+      <span>phase <b id="s-phase">-</b></span>
+      <span>turn <b id="s-turn">-</b></span>
+      <span>bots <b id="s-bots">-</b></span>
+      <span>aim <b id="s-aim">-</b></span>
+      <span>power <b id="s-power">-</b></span>
+      <span id="s-msg" data-kind="note" role="status" aria-live="assertive">-</span>
+    </div>
+
+    <div class="row">
+      <button type="button" class="team" id="take-a" data-team="0" aria-pressed="false"
+              data-control>tank A</button>
+      <button type="button" class="team" id="take-b" data-team="1" aria-pressed="false"
+              data-control>tank B</button>
+      <button type="button" id="release" data-control>release</button>
+      <button type="button" id="fire" data-control>fire</button>
+    </div>
+
+    <div class="row">
+      <label for="aim">aim</label>
+      <button type="button" class="step" id="aim-down" data-step="-1" data-control
+              aria-label="aim one degree lower">−</button>
+      <input id="aim" type="range" min="2" max="178" step="1" value="90"
+             aria-label="aim angle in degrees" data-control>
+      <button type="button" class="step" id="aim-up" data-step="1" data-control
+              aria-label="aim one degree higher">+</button>
+      <output id="aim-out" for="aim" data-live="false">90°</output>
+    </div>
+
+    <div class="row">
+      <label for="power">power</label>
+      <button type="button" class="step" id="power-down" data-step="-5" data-control
+              aria-label="power five lower">−5</button>
+      <input id="power" type="range" min="10" max="100" step="1" value="55"
+             aria-label="power percent" data-control>
+      <button type="button" class="step" id="power-up" data-step="5" data-control
+              aria-label="power five higher">+5</button>
+      <output id="power-out" for="power" data-live="false">55%</output>
+    </div>
+  </section>
+
+  <script src="/play.js"></script>
+  <script src="/renderer.js"></script>
+</body>
+</html>
