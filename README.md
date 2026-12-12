@@ -59,8 +59,8 @@ TikBox and to the game; it listens on nothing. HTTP static routes are listed at
 [`docs/CONTROL-API.md`](docs/CONTROL-API.md). Running the stream is covered by
 the [`docs/OPERATOR.md`](docs/OPERATOR.md) operator manual. Manual test plans:
 [`docs/TESTPLAN-SIMULATOR.md`](docs/TESTPLAN-SIMULATOR.md) for the no-TikTok
-pass; its live/TikTok plan is still a placeholder (§5), and the automated gates
-are under [Tests](#tests).
+pass, [`docs/TESTPLAN-LIVE.md`](docs/TESTPLAN-LIVE.md) for the TikTok run, and
+the automated gates are under [Tests](#tests).
 
 ## Run it locally
 
