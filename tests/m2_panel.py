@@ -42,6 +42,10 @@ PLAN_STATE_KEYS = {
     # Added by the pre-air review: the bridge clock must see the pause (B5) and the
     # overlay must see which seats a bot holds (B2).
     "paused", "bots",
+    # Added with the simulator: arming state the console reads off the frame it
+    # already parses, {enabled, fake_viewers}, unconditional in wsserver.py
+    # (state["sim"], the two-field block before the server-owned pause flag).
+    "sim",
     # Added by the portrait overlay set: the pane toggles travel on the frame the
     # panes already parse, so the key is always present, never optional.
     "layout",
@@ -55,6 +59,10 @@ PLAN_STATE_KEYS = {
     # Added with the rules feature: the operator-owned rules ticker in display
     # order, server truth so every pane reads the same list (never a banner).
     "rules",
+    # Added with the test-economy switch: the live pricing mode as {mode}
+    # (normal|flat1), reported to every client so a flat1 charge can never look
+    # like a real one. Documented in docs/CONTROL-API.md and protocol.py.
+    "pricing",
 }
 PLAN_TANK_KEYS = {"index", "team", "hp", "max_hp", "alive", "ammo", "charge"}
 
@@ -291,6 +299,8 @@ def main() -> int:
         assert set(state) == PLAN_STATE_KEYS, (
             f"state keys {sorted(state)} != PLAN 5.10 {sorted(PLAN_STATE_KEYS)}")
         assert isinstance(state["wind"], int), state["wind"]
+        assert state["sim"]["enabled"] is True, state["sim"]
+        assert isinstance(state["sim"]["fake_viewers"], int), state["sim"]
         assert isinstance(state["map"], str) and state["map"], state["map"]
         assert set(state["selected_shell"]) == {"n", "name"}, state["selected_shell"]
         assert state["selected_shell"]["n"] >= 1, state["selected_shell"]

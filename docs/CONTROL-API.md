@@ -197,6 +197,7 @@ on top (`wsserver.py:781-782`, built at `bridge/index.mjs:575-668`).
 | `round` | int | round number (`arena.py:230`) |
 | `wins` | `[int,int]` | per-team round wins (`arena.py:231`) |
 | `finished` | bool | match over (`arena.py:232`) |
+| `sim` | `{enabled, fake_viewers}` | simulator arming state: `enabled` is always `true`, `fake_viewers` is the count of `sim-*` ids on the roster (unconditional in `wsserver.py`, the two-field block before the pause flag) |
 | `paused` | bool | server pause flag; server-owned, overlay cannot forge it (`wsserver.py:799`) |
 | `likesToNextSpecial` | int | present but always `0`: the base game has no such counter (`arena.py:233`). The bridge keeps its own like counter but does not publish this key. |
 | `tanks` | array | `{index, team, hp, max_hp, alive, ammo, charge}` (`arena.py:234-245`) |
