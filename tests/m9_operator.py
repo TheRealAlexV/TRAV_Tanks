@@ -109,6 +109,9 @@ class Harness:
             "GAME_WS_URL": f"ws://127.0.0.1:{self.port}/game",
             "TANKTOK_BRIDGE_TOKEN": BRIDGE_TOKEN,
             "TANKTOK_DB": os.path.join(self.db_dir, "tanktok.db"),
+            # Keep the test economy off the host's real /opt file: a mode the
+            # operator persisted on the live rig must never leak into a test.
+            "TANKTOK_PRICING_FILE": os.path.join(self.db_dir, "pricing.json"),
             "TIKBOX_WS_URL": "ws://127.0.0.1:9/ws",
             "TIKTOK_STREAM_ID": "*",
         })

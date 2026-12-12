@@ -41,7 +41,11 @@ Covered, one printed PASS/FAIL line each:
       history query honours every filter against a seeded sqlite, a missing
       database answers ``no-history``, a viewer is refused, and a ``stream``
       selection relays and lands in ``diag_stream``.
-  12. ``sim``: the event simulator.  Only the operator may send one; each event
+  12. ``pricing``: the test-economy switch.  A viewer is refused; an unknown
+      mode is refused with ``bad-field:mode`` and changes nothing; an operator
+      switch relays to the bridge, comes back to the operator, and the next
+      ``0x03`` reports ``pricing.mode`` as ``flat1``.
+  13. ``sim``: the event simulator.  Only the operator may send one; each event
       action answers ``ok`` and becomes a real envelope (a simulated gift is
       ``applied`` with ``detail.sim`` on its diag row); ``fill`` seats N with 10
       credits and ``fill team=any`` balances the sides; ``fill count`` 0/41/
@@ -196,6 +200,20 @@ def recv_stream(client: WSClient, timeout: float = 3.0):
         if obj is None:
             return None
         if obj.get("t") == "stream":
+            return obj
+
+
+def recv_pricing(client: WSClient, timeout: float = 3.0):
+    """The next ``t:"pricing"`` frame, or None."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        obj = recv_text(client, left)
+        if obj is None:
+            return None
+        if obj.get("t") == "pricing":
             return obj
 
 def recv_sim(client: WSClient, timeout: float = 6.0):
@@ -1462,6 +1480,108 @@ def run_diag_harness() -> None:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def wait_pricing(client: WSClient, wanted: str, timeout: float = 5.0):
+    """Poll 0x03 until ``pricing.mode`` is ``wanted``; frames can be buffered.
+
+    The console socket keeps receiving pushes, so the first STATE after a
+    switch may have been generated before it. Poll rather than assume.
+    """
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        state = ask_state(client)
+        last = (state.get("pricing") or {}).get("mode")
+        if last == wanted:
+            return state
+    return {"pricing": {"mode": last}}
+
+def run_pricing_harness() -> None:
+    print("\n-- pricing: operator switch, refusals, 0x03 --")
+    harness = Harness(token=TOKEN, bridge_token=BRIDGE_TOKEN)
+    try:
+        op = harness.client("/game?op=" + TOKEN)
+        viewer = harness.client("/game")
+        bridge = harness.client("/game")
+        try:
+            bridge.send_json({"t": "auth", "role": "bridge",
+                              "token": BRIDGE_TOKEN})
+            reply = recv_json(bridge)
+            check("pricing: the harness gets an authenticated bridge socket",
+                  reply.get("ok") is True and reply.get("role") == "bridge",
+                  repr(reply))
+
+            state = ask_state(op)
+            check("pricing: 0x03 reports normal before anyone switches",
+                  (state.get("pricing") or {}).get("mode") == "normal",
+                  repr(state.get("pricing")))
+
+            # -- a viewer may not touch the economy ---------------------
+            viewer.send_json({"t": "pricing", "mode": "flat1"})
+            reply = recv_json(viewer)
+            check("pricing: a viewer is refused with refused-auth",
+                  reply.get("ok") is False
+                  and reply.get("reason") == "refused-auth"
+                  and reply.get("cmd") == "pricing", repr(reply))
+            time.sleep(0.4)
+            state = wait_pricing(op, "normal")
+            check("pricing: the viewer's refusal changed nothing",
+                  (state.get("pricing") or {}).get("mode") == "normal",
+                  repr(state.get("pricing")))
+
+            # -- an unknown mode is refused before anything moves -------
+            op.send_json({"t": "pricing", "mode": "cheap"})
+            reply = recv_json(op)
+            check("pricing: an unknown mode refuses with bad-field:mode",
+                  reply == {"t": "pricing", "ok": False,
+                            "reason": "bad-field:mode"}, repr(reply))
+            check("pricing: a refused mode never reaches the bridge",
+                  recv_text(bridge, 0.4) is None,
+                  "the bridge received a frame it should not have")
+            time.sleep(0.4)
+            state = wait_pricing(op, "normal")
+            check("pricing: the refused mode changed nothing",
+                  (state.get("pricing") or {}).get("mode") == "normal",
+                  repr(state.get("pricing")))
+
+            # -- the operator switches: relay, answer, remembered --------
+            op.send_json({"t": "pricing", "mode": "flat1"})
+            relayed = recv_json(bridge)
+            check("pricing: the operator's switch reaches the bridge",
+                  relayed == {"t": "pricing", "mode": "flat1"}, repr(relayed))
+            bridge.send_json({"t": "pricing", "ok": True, "mode": "flat1"})
+            answer = recv_pricing(op)
+            check("pricing: the bridge's answer comes back to the operator",
+                  answer == {"t": "pricing", "ok": True, "mode": "flat1"},
+                  repr(answer))
+            state = wait_pricing(op, "flat1")
+            check("pricing: the next 0x03 reports flat1",
+                  (state.get("pricing") or {}).get("mode") == "flat1",
+                  repr(state.get("pricing")))
+            check("pricing: the change is logged exactly once",
+                  harness.logs.count("pricing mode=flat1") == 1,
+                  repr([line for line in harness.logs if "pricing" in line]))
+
+            # -- back to normal through the same path --------------------
+            op.send_json({"t": "pricing", "mode": "normal"})
+            relayed = recv_json(bridge)
+            check("pricing: normal is a legal mode too",
+                  relayed == {"t": "pricing", "mode": "normal"}, repr(relayed))
+            bridge.send_json({"t": "pricing", "ok": True, "mode": "normal"})
+            answer = recv_pricing(op)
+            check("pricing: the switch back is acknowledged",
+                  answer == {"t": "pricing", "ok": True, "mode": "normal"},
+                  repr(answer))
+            state = wait_pricing(op, "normal")
+            check("pricing: 0x03 follows the switch back to normal",
+                  (state.get("pricing") or {}).get("mode") == "normal",
+                  repr(state.get("pricing")))
+        finally:
+            op.close()
+            viewer.close()
+            bridge.close()
+    finally:
+        harness.stop()
+
 def main() -> int:
     started = time.monotonic()
     ports: list[int] = []
@@ -1473,6 +1593,7 @@ def main() -> int:
         ports.append(run_sim_harness())
         run_rules_harness()
         run_diag_harness()
+        run_pricing_harness()
         for port in ports:
             check(f"port {port} is closed after cleanup",
                   not port_listening(port))

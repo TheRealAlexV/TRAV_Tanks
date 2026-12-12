@@ -30,6 +30,9 @@ import { parse as parseChat } from './grammar.mjs';
 import {
   DEFAULT_DB_PATH,
   DEFAULT_STREAM_FILE,
+  DEFAULT_PRICING_FILE,
+  PRICING_MODES,
+  PRICING,
   ROSE_GIFT_ID,
   HEART_ME_GIFT_ID,
   HEART_ME_FLEX_GIFT_ID,
@@ -95,8 +98,25 @@ function writeStreamFile(path, id) {
   writeFileSync(path, JSON.stringify({ id }));
 }
 
+/** Persisted pricing mode, or null when the file is missing/corrupt/unknown. */
+function readPricingFile(path) {
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'));
+    if (value && PRICING_MODES.includes(value.mode)) return value.mode;
+  } catch {
+    // no file yet (or unreadable): fall back to the default mode
+  }
+  return null;
+}
+
+function writePricingFile(path, mode) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ mode }));
+}
+
 export function createBridge(config = {}) {
   const streamFile = config.streamFile ?? process.env.TANKTOK_STREAM_FILE ?? DEFAULT_STREAM_FILE;
+  const pricingFile = config.pricingFile ?? process.env.TANKTOK_PRICING_FILE ?? DEFAULT_PRICING_FILE;
   const cfg = {
     tikboxUrl: config.tikboxUrl ?? process.env.TIKBOX_WS_URL ?? 'wss://tikbox.therealalexv.com/ws',
     // Precedence on startup: explicit config, persisted file, env, then all streams.
@@ -106,6 +126,12 @@ export function createBridge(config = {}) {
       process.env.TIKTOK_STREAM_ID ??
       '*',
     streamFile,
+    // Precedence: explicit config, persisted file, then `normal`. A file the
+    // operator wrote survives a restart; an unknown mode in it is ignored.
+    pricing:
+      PRICING_MODES.includes(config.pricing) ? config.pricing
+        : (readPricingFile(pricingFile) ?? PRICING),
+    pricingFile,
     gameUrl: config.gameUrl ?? process.env.GAME_WS_URL ?? 'ws://127.0.0.1:8090/game',
     bridgeToken: config.bridgeToken ?? process.env.TANKTOK_BRIDGE_TOKEN ?? null,
     dbPath: config.dbPath ?? process.env.TANKTOK_DB ?? DEFAULT_DB_PATH,
@@ -123,7 +149,7 @@ export function createBridge(config = {}) {
 
   const store = open(cfg.dbPath);
   const seats = new Seats(store);
-  const ledger = new Ledger(store, { seats, ffa: cfg.ffa, log });
+  const ledger = new Ledger(store, { seats, ffa: cfg.ffa, log, pricing: cfg.pricing });
 
   // --- diagnostics capture -------------------------------------------------
   // Every inbound event lands in the events table and goes to the console as
@@ -135,6 +161,9 @@ export function createBridge(config = {}) {
     const detail = detailOf(ev);
     // The console badges a simulator event; it is the same row otherwise.
     if (ev.simulated) detail.sim = true;
+    // Safety rail: while the test economy is on, every diag row says so. The
+    // Activity feed and the ledger log must never show a flat1 charge as real.
+    if (state.pricing === 'flat1') detail.pricing = 'flat1';
     return detail;
   }
 
@@ -207,12 +236,51 @@ export function createBridge(config = {}) {
     setStream(id.trim());
   }
 
+  /**
+   * Marker for an economy log line. The ledger marks its own lines; this covers
+   * the gift effects the bridge itself logs (Money Gun heal, Rose clock, a
+   * steal) so no flat1 movement anywhere reads like a real charge.
+   */
+  function eco(line) {
+    return state.pricing === 'flat1' ? `${line} pricing=flat1` : line;
+  }
+
+  /** Switch the pricing mode now, persist it, and let the game report it. */
+  function setPricing(mode) {
+    const changed = state.pricing !== mode;
+    state.pricing = mode;
+    ledger.pricing = mode;
+    try {
+      writePricingFile(cfg.pricingFile, mode);
+    } catch (err) {
+      log(`pricing_persist_failed: ${err?.message ?? err}`);
+    }
+    // The game owns the 0x03 frame; it reports the mode only because the bridge
+    // says so, and a delivered answer is what a waiting operator sees.
+    game.command({ t: 'pricing', ok: true, mode });
+    if (changed) log(`pricing mode=${mode}`);
+    return mode;
+  }
+
+  /** Accept `{t:"pricing",mode}` from the console: switch, persist, acknowledge. */
+  function handlePricingFrame(msg) {
+    const mode = msg.mode;
+    if (!PRICING_MODES.includes(mode)) {
+      game.command({ t: 'pricing', ok: false, reason: 'bad-field:mode' });
+      return;
+    }
+    setPricing(mode);
+  }
+
   // Runtime economy mode. `ffa` is owned here, not by the game: the game keeps
   // running single/two; FFA only changes which currency buys seats and turns.
   // Toggling off does not destroy banked likes: they stay in the ledger and are
   // spendable again the moment FFA is turned back on.
-  const state = { ffa: Boolean(cfg.ffa) };
+  // `pricing` is the test economy (`flat1`): owned here too, persisted, and
+  // reported to the game so 0x03 can say which economy is live.
+  const state = { ffa: Boolean(cfg.ffa), pricing: cfg.pricing };
   ledger.ffa = state.ffa;
+  ledger.pricing = state.pricing;
 
   // Turn commands arrive as {t, i, ...} where i is the engine's tank index
   // (A = 0, B = 1). Translate to the game's index for that team, in case a
@@ -225,6 +293,9 @@ export function createBridge(config = {}) {
 
   let lastRound = null;
   let lastFinished = false;
+  // Once per game connection: the pricing mode is announced with the first
+  // state frame, which is the first proof the game accepted this bridge.
+  let announcedPricing = false;
 
   // A tank may only be driven while the last state frame says the game is
   // AIMING on it. The frame that first carries a new round is still INTERLUDE,
@@ -337,7 +408,7 @@ export function createBridge(config = {}) {
     now: Date.now,
     random: Math.random,
     onEvent: (name, payload) => {
-      log(`menu: ${name}${payload?.viewer ? ` viewer=${payload.viewer}` : ''}`);
+      log(eco(`menu: ${name}${payload?.viewer ? ` viewer=${payload.viewer}` : ''}`));
       events.emit(name, payload);
       if (name === 'shell_selected' && payload?.key) {
         const teamLetterSide = ledger.get(payload.viewer)?.team ?? 'A';
@@ -387,16 +458,16 @@ export function createBridge(config = {}) {
         );
       } else if (name === 'charge_recorded') {
         log(
-          `charge user=${payload.user} turn=${payload.key ?? ''} amount=${payload.amount}` +
-            ` currency=${payload.currency} reason=${payload.reason}`
+          eco(`charge user=${payload.user} turn=${payload.key ?? ''} amount=${payload.amount}` +
+            ` currency=${payload.currency} reason=${payload.reason}`)
         );
       } else if (name === 'spend_failed') {
         log(
-          `spend_failed user=${payload.user} currency=${payload.currency}` +
-            ` reason=${payload.reason} turn=${payload.key ?? ''}`
+          eco(`spend_failed user=${payload.user} currency=${payload.currency}` +
+            ` reason=${payload.reason} turn=${payload.key ?? ''}`)
         );
       } else if (name === 'charge_skipped') {
-        log(`charge_skipped user=${payload.user} turn=${payload.key ?? ''} reason=${payload.reason}`);
+        log(eco(`charge_skipped user=${payload.user} turn=${payload.key ?? ''} reason=${payload.reason}`));
         notice(payload.user, 'your shot was not confirmed, so that turn was released without charge.');
       } else if (name === 'turn_ended' && payload?.edge) {
         edgeSettled = true;
@@ -593,17 +664,30 @@ export function createBridge(config = {}) {
     WebSocketImpl: cfg.WebSocketImpl,
     onStatus: (s) => {
       if (s.state === 'open') log(`game_connected url=${s.url}`);
-      else if (s.state === 'closed') log(`game_disconnected code=${s.code ?? ''}`);
-      else log(`game_status ${s.state}${s.attempt != null ? ` attempt=${s.attempt}` : ''}`);
+      else if (s.state === 'closed') {
+        announcedPricing = false;      // the next connection announces again
+        log(`game_disconnected code=${s.code ?? ''}`);
+      } else log(`game_status ${s.state}${s.attempt != null ? ` attempt=${s.attempt}` : ''}`);
       events.emit('game_status', s);
     },
     onText: (msg) => {
       if (msg.t === 'control') answerControl(msg);
       else if (msg.t === 'sim') answerSim(msg);
       else if (msg.t === 'stream') handleStreamFrame(msg);
+      else if (msg.t === 'pricing') handlePricingFrame(msg);
       else if (msg.ok === false) log(`game refused ${msg.cmd ?? 'command'}: ${msg.reason ?? 'no reason'}`);
     },
     onState: (state) => {
+      // First state frame of a connection means the game accepted the bridge
+      // (it answers the auth frame before any state). Announce the ledger's
+      // persisted mode here, not on socket open: the auth frame is only sent
+      // after onStatus('open'), so an open-time announce would race it.
+      // `ledger.pricing` is the bridge's own truth; the frame's `pricing` is
+      // what the game merely remembers, so it is never echoed back.
+      if (!announcedPricing) {
+        announcedPricing = true;
+        game.command({ t: 'pricing', mode: ledger.pricing });
+      }
       events.emit('state', state);
 
       const finishedNow = state.finished === true;
@@ -693,7 +777,7 @@ export function createBridge(config = {}) {
   function refundPurchase(userId, purchaseId, reason) {
     const refund = ledger.refundSteal(userId);
     ledger.confirmPurchase(purchaseId);
-    log(`steal_refunded user=${userId} reason=${reason} turns=${refund.added}`);
+    log(eco(`steal_refunded user=${userId} reason=${reason} turns=${refund.added}`));
     const tail = refund.added > 0
       ? `${refund.added} turn credit(s) refunded instead.`
       : 'your bank was already full, so no turn credits could be added; ask the operator for a credit.';
@@ -866,17 +950,17 @@ export function createBridge(config = {}) {
    */
   function moneyGun(team, who) {
     if (team !== 'A' && team !== 'B') {
-      log(`money gun: ${who} is not seated, no team to heal (refused)`);
+      log(eco(`money gun: ${who} is not seated, no team to heal (refused)`));
       return false;
     }
     const i = gameIndex(team === 'A' ? 0 : 1);
     const tank = game.state?.tanks?.find((t) => Number(t.index) === i);
     if (tank && Number(tank.hp) >= Number(tank.max_hp)) {
-      log(`money gun: team ${team} tank ${i} at ${tank.hp}/${tank.max_hp}, no-op`);
+      log(eco(`money gun: team ${team} tank ${i} at ${tank.hp}/${tank.max_hp}, no-op`));
       return false;
     }
     game.command({ t: 'effect', kind: 'heal', i, amount: MONEY_GUN_HEARTS });
-    log(`money gun: team ${team} tank ${i} +${MONEY_GUN_HEARTS} heart for ${who}`);
+    log(eco(`money gun: team ${team} tank ${i} +${MONEY_GUN_HEARTS} heart for ${who}`));
     return true;
   }
 
@@ -898,7 +982,7 @@ export function createBridge(config = {}) {
     const who = ev.displayName ?? ev.userId;
 
     if (res.status === 'no_id') {
-      log(`gift_no_id user=${ev.userId} gift=${ev.giftId} (refused: cannot dedupe without an event id)`);
+      log(eco(`gift_no_id user=${ev.userId} gift=${ev.giftId} (refused: cannot dedupe without an event id)`));
       notice(ev.userId, 'that gift had no event id, so it could not be verified and was not credited.');
       return { outcome: 'refused', reason: 'no-id' };
     }
@@ -906,9 +990,9 @@ export function createBridge(config = {}) {
       notice(ev.userId, `the bank is full: ${res.turnsLost} turn(s) from that gift could not be kept.`);
     }
     log(
-      `gift ${ev.giftName ?? ev.giftId} x${ev.repeat} from ${ev.displayName ?? ev.userId}` +
+      eco(`gift ${ev.giftName ?? ev.giftId} x${ev.repeat} from ${ev.displayName ?? ev.userId}` +
         ` -> ${res.added} turn(s), ${res.coins} banked, team ${res.team}${res.seated ? ' (new)' : ''}` +
-        (res.turnsLost ? ` (capped: -${res.turnsLost} turn(s))` : '')
+        (res.turnsLost ? ` (capped: -${res.turnsLost} turn(s))` : ''))
     );
     events.emit('gift', { ev, res });
     const followSeat = noteFollow(ev);
@@ -919,7 +1003,7 @@ export function createBridge(config = {}) {
     let clockAdded = 0;
     if (Number(ev.giftId) === ROSE_GIFT_ID) {
       clockAdded = turn.roses(ev.userId, ev.repeat ?? 1);
-      if (clockAdded) log(`roses: +${clockAdded}ms for ${ev.displayName ?? ev.userId}`);
+      if (clockAdded) log(eco(`roses: +${clockAdded}ms for ${ev.displayName ?? ev.userId}`));
     }
     let steal = null; // null = not a Future Encounter; else delivered|refused|queued
     if (Number(ev.giftId) === FUTURE_ENCOUNTER_GIFT_ID) {
@@ -927,7 +1011,7 @@ export function createBridge(config = {}) {
       // is delivered or refunded. `purchase: true` only says the price is paid;
       // the steal still refuses a teammate as the target.
       if (res.purchase !== 'steal') {
-        log(`steal refused: ${who} (Future Encounter underpaid)`);
+        log(eco(`steal refused: ${who} (Future Encounter underpaid)`));
         notice(ev.userId, 'your Future Encounter was under the steal price; nothing was charged or stolen.');
         steal = 'refused';
       } else {
@@ -1185,6 +1269,8 @@ if (isMain) {
   console.log(`[bridge] tikbox: ${bridge.cfg.tikboxUrl} (stream ${bridge.cfg.streamId})`);
   console.log(`[bridge] game:   ${bridge.cfg.gameUrl}`);
   console.log(`[bridge] db:     ${bridge.cfg.dbPath}`);
+  console.log(`[bridge] pricing:${bridge.cfg.pricing === 'flat1'
+    ? ' flat1 (TEST ECONOMY: every gift banks 1 coin)' : ' normal'}`);
   console.log(`[bridge] auth:   ${bridge.cfg.bridgeToken ? 'bridge token set' : 'no bridge token (open socket)'}`);
 
   bridge.start().catch((err) => {

@@ -206,6 +206,7 @@ on top (`wsserver.py:781-782`, built at `bridge/index.mjs:575-668`).
 | `bots` | array of bool | per tank, whether the server's bot holds it (`wsserver.py:800`) |
 | `layout` | object | always present (`wsserver.py:772-776,801-804`) |
 | `rules` | array of strings | operator-owned rules ticker in display order; `[]` means no rules; persisted in `rules.json` and loaded at startup (`wsserver.py:_rules_command`) |
+| `pricing` | `{mode}` | which economy is live: `"normal"` bills the real gift price, `"flat1"` is the operator's **test economy** (every gift banks one coin). Always present; the bridge owns the mode and its persisted file (`pricing.json`), so a restart keeps it. |
 | `event` | object | `{kind,text,team,id,ms}`, at most one, omitted when none (`arena.py:128-138`, `wsserver.py:847-852`) |
 | `viewers` | array | from the bridge: `{name,id,team,credits,coins,follower,bot,up}` (`bridge/index.mjs:589-606`). If a frame lacks `coins`, the server fills it from `credits` (`wsserver.py:786-796`). |
 | `now` | int | bridge epoch ms, for clock offset (`bridge/index.mjs:579`) |
@@ -300,6 +301,7 @@ drops that client only (`wsserver.py:1205-1211`).
 | `rules` | `list?` | `{t:"rules", ok:true, count:N}` after a replace; `{t:"rules", ok:true, list:[...]}` for a read | operator-only; replaces the whole list, never partially; validation `bad-field:list` refuses everything (see below) |
 | `diag` | `id?`, `limit?`, `before?`, `since?`, `kinds?`, `q?`, `user?` | `{t:"diag", id, ok:true, events:[...], nextBefore, count}` or `{t:"diag", id, ok:false, reason:"no-history"}` | operator-only history query (see §5 Diagnostics) |
 | `stream` | `id` | relayed to the bridge, whose `{t:"stream", ok, id, reason?}` answer comes back to every operator | operator-only; selects which bridge account feeds diag |
+| `pricing` | `mode:"normal"\|"flat1"` | relayed to the bridge; its `{t:"pricing", ok, mode}` answer reaches every operator | operator-only; invalid mode refuses with `bad-field:mode` and changes nothing |
 
 `inject` selects its tank by `i`, else `team` (0/1), else the operator's
 takeover, else the current turn (`wsserver.py:1437-1472`).
@@ -436,6 +438,42 @@ frame as `diag_stream.id`, next to the ring-buffer's `observed` per-stream tail
 (§4). The bridge persists the selection too, so a restart resumes the same
 account. Viewer and bridge sockets are refused (`refused-auth`).
 
+### Pricing mode (`pricing`)
+
+```json
+{"t":"pricing","mode":"flat1"}
+```
+
+`normal` (the default) bills the real gift price. `flat1` is a **test
+economy**: every gift banks as a 1-coin gift, so an owner can exercise Money Gun
+(500), Future Encounter (1500) and every cheap gift on a live stream without
+minting a 500-coin balance. Only the coins→turns rate is flattened:
+
+| Gift | In `flat1` |
+|---|---|
+| Rose (1), Heart Me (1) | unchanged (already one coin) |
+| Money Gun (500) | still heals the gifter's team; banks the turn credit of a 1-coin gift, not 166 |
+| Future Encounter (1500) | still steals a turn; its purchase gate still reads the **real** 1000-coin price |
+| 90–199 coin gift | still opens the shell menu: the band reads the **real** price |
+| 1000-likes Special Round | unchanged (likes, not coins) |
+
+The server validates `mode` and relays to the bridge, which owns the ledger,
+writes the mode to `/opt/tanktok/data/pricing.json` (`TANKTOK_PRICING_FILE`
+overrides the path) and answers `{"t":"pricing","ok":true,"mode":"flat1"}`.
+That answer is forwarded to every operator socket, the change is logged once
+(`pricing mode=flat1`), and every `0x03` thereafter carries
+`pricing:{"mode":"flat1"}`. The bridge re-announces the persisted mode on every
+game connect, so a bridge restart keeps it without an operator touching it.
+
+**Safety rail.** While `flat1` is active the bridge marks every charge log line
+(`charge ... pricing=flat1`, and the ledger's own gift/purchase/refund lines) and
+every diag row (`detail.pricing:"flat1"`), so the Activity feed and the ledger
+log can never show a flat1 charge as a real one.
+
+A viewer or bridge socket is refused (`refused-auth`); an unknown mode is
+refused with `{"t":"pricing","ok":false,"reason":"bad-field:mode"}` and changes
+nothing.
+
 ## 6. Worked examples
 
 ### 6.1 Seat a player, then fire at 45° / 70 power
@@ -527,6 +565,7 @@ These are the only values a socket can receive as `reason`:
 | `refused-role` | `aim`/`power`/`fire`/`unseat` from a viewer; `control_result` from a non-bridge (`wsserver.py:1221-1222,1248-1251,1265-1267`) | the socket has no role that may do this |
 | `refused-auth` | operator verb from a non-operator (`wsserver.py:1231-1232`) | not the operator |
 | `no-bridge` | relayed ledger command (`wsserver.py:1323-1324`) | no bridge socket is connected |
+| `bad-field:mode` | `pricing` with an unknown mode | not `normal` or `flat1`; nothing changed |
 | `paused` | steering refusal summary (`wsserver.py:1558-1559`) | the match is not stepping |
 | `finished` | steering refusal summary (`wsserver.py:1560-1561`) | match is over |
 | `not-aiming` | steering refusal summary (`wsserver.py:1562-1563`) | phase is not `AIMING` |

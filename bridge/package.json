@@ -8,6 +8,6 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test tests/run.mjs"
+    "test": "node --test tests/run.mjs tests/pricing.mjs"
   }
 }

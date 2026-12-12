@@ -13,6 +13,7 @@ import {
   DEDUPE_LRU_SIZE,
   DEDUPE_TTL_MS,
   CURRENCIES,
+  PRICING,
 } from './config.mjs';
 import { Seats } from './seats.mjs';
 import { checkGiftDiamonds } from './catalogue.mjs';
@@ -20,12 +21,18 @@ import { checkGiftDiamonds } from './catalogue.mjs';
 const ZERO = Object.freeze({ coins: 0, likes: 0, seated_at: null, team: null });
 
 export class Ledger {
-  constructor(store, { cap = CAP, seats = new Seats(store), ffa = false, log = () => {} } = {}) {
+  constructor(store, { cap = CAP, seats = new Seats(store), ffa = false, log = () => {},
+                      pricing = PRICING } = {}) {
     this.store = store;
     this.cap = cap;
     this.seats = seats;
     this.ffa = ffa === true;
-    this.log = log;
+    this.pricing = pricing;
+    // Every line this ledger writes is an economy line (a gift credited, a
+    // purchase, a refund). While the test economy runs, each one carries the
+    // marker, so no flat1 charge can be mistaken for a real one in the log.
+    const sink = log;
+    this.log = (line) => sink(this.pricing === 'flat1' ? `${line} pricing=flat1` : line);
     this.seen = new Map(); // bounded LRU of gift event ids
     // Future Encounter ids that are queued/paid but not yet delivered. They are
     // deliberately NOT in `seen`: the purchase id is consumed only when the
@@ -75,6 +82,12 @@ export class Ledger {
 
     const before = this.get(userId);
     const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
+    // The test economy (`flat1`) overrides ONLY the coins->turns rate: every
+    // gift banks as if it cost one coin, whatever the sender actually paid.
+    // The real price is still what `checkGiftDiamonds`, the Future Encounter
+    // purchase gate and the shell-menu band read, so a Money Gun still heals
+    // and a Future Encounter still steals.
+    const bankCoins = this.pricing === 'flat1' ? 1 : giftCoins;
     // A re-priced gift is a signal, not a crash: report it once per id.
     checkGiftDiamonds(event.gift_id, event.diamond_count, this.log);
     const dedupe = 'ok';
@@ -87,8 +100,8 @@ export class Ledger {
       // Seating costs the first coin and grants one turn; Heart Me adds its two
       // turns ON TOP of the seat grant instead of replacing it.
       delta = SEAT_TURNS + (heart ? HEART_ME_TURNS : 0);
-      if (!heart && Math.max(0, giftCoins) >= 1) {
-        delta += Math.floor(Math.max(0, giftCoins - 1) / COINS_PER_TURN);
+      if (!heart && Math.max(0, bankCoins) >= 1) {
+        delta += Math.floor(Math.max(0, bankCoins - 1) / COINS_PER_TURN);
       }
       // A seat nobody can pay a turn from is an actor who cannot shoot: exactly
       // the state that froze the arena. No credit, no seat.
@@ -103,7 +116,7 @@ export class Ledger {
     } else if (heart) {
       delta = HEART_ME_TURNS;
     } else {
-      delta = Math.floor(giftCoins / COINS_PER_TURN);
+      delta = Math.floor(bankCoins / COINS_PER_TURN);
     }
 
     // A kicked viewer keeps `seated_at` (see Seats.kick), so their next gift
@@ -131,8 +144,8 @@ export class Ledger {
       // Cap loudly: silently dropping turns is how a viewer's 300-coin gift
       // became 0 turns with no trace in the log.
       this.log(
-        `gift_capped user=${userId} coins=${giftCoins} turns_lost=${turnsLost}` +
-          ` extra_coins_lost=${turnsLost * COINS_PER_TURN}`
+        `gift_capped user=${userId} coins=${giftCoins} banked_coins=${bankCoins}` +
+          ` turns_lost=${turnsLost} extra_coins_lost=${turnsLost * COINS_PER_TURN}`
       );
     }
     this.store.putBalance(userId, { ...row, coins });
@@ -181,6 +194,9 @@ export class Ledger {
     }
 
     const giftCoins = Number(event.coins ?? event.diamond_count ?? 0);
+    // This gate reads the REAL price even under `flat1`: the test economy
+    // flattens turn banking, it does not turn an underpaid purchase into a
+    // steal. The steal itself (and the 1000 coins it buys) is unchanged.
     if (giftCoins < STEAL_COINS) {
       // An underpaid Future Encounter is refused, and its id is consumed: this
       // frame must never be retried into a steal, nor refunded as one.

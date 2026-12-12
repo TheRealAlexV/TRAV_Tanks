@@ -67,6 +67,21 @@ export const DEFAULT_DB_PATH = new URL('../data/tanktok.db', import.meta.url).pa
 /** Persisted runtime stream filter (overrides TIKTOK_STREAM_ID when present). */
 export const DEFAULT_STREAM_FILE = '/opt/tanktok/data/stream.json';
 
+/** Persisted pricing mode, beside the stream filter; survives a bridge restart. */
+export const DEFAULT_PRICING_FILE = '/opt/tanktok/data/pricing.json';
+
+/**
+ * Pricing modes. `normal` bills the real gift price; `flat1` is the test
+ * economy: every gift banks as a 1-coin gift so an owner can exercise the
+ * expensive gifts (Money Gun, Future Encounter) on a real live stream without
+ * minting a 500-coin balance. Named effects and the real-price gates (a Future
+ * Encounter purchase, the 90-199 shell menu) still read the real price.
+ */
+export const PRICING_MODES = Object.freeze(['normal', 'flat1']);
+
+/** Start-up pricing mode; the operator flips it at runtime. */
+export const PRICING = 'normal';
+
 /** Teams, in seat-balancing order. */
 export const TEAMS = ['A', 'B'];
 

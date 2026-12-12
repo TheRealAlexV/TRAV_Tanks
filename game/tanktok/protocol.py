@@ -17,7 +17,8 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
                   max_hp, alive, ammo, charge}],
                   viewers:[{..., credits, coins}],
                   event:{kind, text, team, id, ms},
-                  layout:{force, portrait, panes:{hud, players, notice, shells, rules}}}
+                  layout:{force, portrait, panes:{hud, players, notice, shells, rules}},
+                  pricing:{mode}}
                  ``wind`` is a signed integer and is omitted between rounds;
                  ``aim`` (2..178) and ``power`` (1..100) are the live integer
                  aim/power of the tank whose turn it is, the values a shot will
@@ -29,8 +30,11 @@ Server -> client, **binary** WebSocket frames.  Byte 0 is the message type:
                  none. ``layout`` is always present, touched or not: panes read it
                  from the frame they already parse. ``rules`` is the current
                  operator-owned rules list as an array of strings in display
-                 order; an empty array means no rules. Sent at 4 Hz and whenever the
-                 dict changes.
+                 order; an empty array means no rules. ``pricing`` is {mode}
+                 with mode ``normal`` or ``flat1``: flat1 is the test economy
+                 (every gift banks one coin) and is reported to every client,
+                 so no flat1 charge can look like a real one. Sent at 4 Hz and
+                 whenever the dict changes.
 
 Cell record, little endian, ``struct <HHI6B``, 14 bytes::
 

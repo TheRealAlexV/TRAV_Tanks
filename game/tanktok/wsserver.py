@@ -152,8 +152,13 @@ MAX_TICKETS = 64               # live tickets; older ones are pruned on mint
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
-    "bots", "botcfg", "match", "rules", "diag", "stream", "sim",
+    "bots", "botcfg", "match", "rules", "diag", "stream", "sim", "pricing",
 })
+# Pricing modes ``pricing`` accepts.  `normal` bills the real gift price;
+# `flat1` is the owner's test economy (every gift banks one coin).  The bridge
+# owns the mode and its persisted file; this list is the game-side gate so a
+# bad field is refused before anything is forwarded.
+PRICING_MODES = ("normal", "flat1")
 # The portrait overlay set: which panes the operator is showing.  This is panel
 # state, not an OBS scene: the server tells the overlays what was asked for and
 # never arranges anything itself.  Pane ids are fixed; unknown ones are ignored.
@@ -347,6 +352,10 @@ class Server:
         self._diag_stream = "default"
         self._diag_seq = 0
         self._diag_dropped = 0         # malformed frames; counted, never logged
+        # Pricing mode: the bridge owns the ledger, so the mode it reports is
+        # what 0x03 says.  "normal" is the only safe default before a bridge
+        # announces; the bridge re-announces its persisted mode on every connect.
+        self._pricing_mode = "normal"
 
     # ``paused`` lives on the Arena so every state frame carries it (B5).
     @property
@@ -967,6 +976,10 @@ class Server:
             state["diag"] = [dict(ev) for ev in list(self._diag)[-protocol.DIAG_TAIL:]]
             state["diag_stream"] = {"id": self._diag_stream,
                                     "observed": self._diag_observed()}
+        # Which economy is live.  Carried for every client, not just the console:
+        # a flat1 gift banks one coin, so the frame itself says the economy is a
+        # test one rather than leaving a viewer to infer it from odd balances.
+        state["pricing"] = {"mode": self._pricing_mode}
         return state
 
     def _diag_observed(self) -> list[dict]:
@@ -1502,6 +1515,13 @@ class Server:
             self._stream_result(command)
             return
 
+        if kind == "pricing" and client.role == ROLE_BRIDGE:
+            # The bridge's pricing answer, or its re-announcement after a
+            # restart: the mode it reports is the ledger's real mode, so it
+            # becomes the field every 0x03 carries.
+            self._pricing_result(command)
+            return
+
         if kind in OPERATOR_COMMANDS and client.role != ROLE_OPERATOR:
             # The bridge owns the overlay and every game effect (special round,
             # shell menu, Money Gun heal); nothing else operator-only is its job.
@@ -1559,6 +1579,8 @@ class Server:
             self._diag_query(client, command)
         elif kind == "stream":
             self._stream_command(client, command)
+        elif kind == "pricing":
+            self._pricing_command(client, command)
         elif kind == "sim":
             self._relay_sim(client, command)
 
@@ -1880,6 +1902,57 @@ class Server:
         reason = command.get("reason")
         if isinstance(reason, str):
             reply["reason"] = reason
+        payload = json.dumps(reply, separators=(",", ":"))
+        for client in list(self.clients):
+            if (client.ws and not client.closed
+                    and client.role == ROLE_OPERATOR):
+                self._send_text(client, payload)
+
+    def _pricing_command(self, client: Client, command: dict) -> None:
+        """Relay a pricing-mode change to the bridge; the bridge owns the mode.
+
+        The field is validated here as well as in the bridge, so a bad mode is
+        refused before anything is remembered or forwarded: a refused frame
+        changes nothing at all.
+        """
+        mode = command.get("mode")
+        if mode not in PRICING_MODES:
+            self._reply(client, {"t": "pricing", "ok": False,
+                                 "reason": "bad-field:mode"})
+            return
+        if self.bridge is None or self.bridge.closed:
+            self._reply(client, {"t": "pricing", "ok": False, "mode": mode,
+                                 "reason": "no-bridge"})
+            return
+        # Remembered by the bridge only on a real switch; it answers, and the
+        # answer is relayed to every operator (see ``_pricing_result``).
+        self._reply(self.bridge, {"t": "pricing", "mode": mode})
+
+    def _pricing_result(self, command: dict) -> None:
+        """The bridge's pricing answer or its restart announcement.
+
+        The mode is always remembered (that is what 0x03 reports), but only a
+        frame that carries ``ok`` is an answer to a waiting operator and is
+        relayed to the operators.  A bare ``{t:"pricing", mode}`` is the
+        bridge's announcement on connect: relaying that would hand an operator
+        a reply to a request it never sent.
+        """
+        mode = command.get("mode")
+        ok = command.get("ok") is not False and mode in PRICING_MODES
+        if ok and mode != self._pricing_mode:
+            self._pricing_mode = mode
+            self.log(f"pricing mode={mode}")
+            self._push_state(self.clock)   # panes see it without waiting a tick
+        if "ok" not in command:
+            return                          # announcement: nothing to answer
+        reply: dict = {"t": "pricing", "ok": ok}
+        if mode in PRICING_MODES:
+            reply["mode"] = mode
+        reason = command.get("reason")
+        if isinstance(reason, str):
+            reply["reason"] = reason
+        elif not ok:
+            reply["reason"] = "bad-field:mode"
         payload = json.dumps(reply, separators=(",", ":"))
         for client in list(self.clients):
             if (client.ws and not client.closed
