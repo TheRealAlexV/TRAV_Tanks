@@ -1,7 +1,7 @@
 # tanktok operator manual
 
 For the person running the stream; no code reading assumed. Facts are for
-commit `19a4ace`. Where the code disagrees with an earlier description, the
+commit `d42b913`. Where the code disagrees with an earlier description, the
 code wins and the difference is reported, not hidden here.
 
 ## 1. Getting in
@@ -52,6 +52,7 @@ session listing needs `X-Auth-Request-Email`, and driving needs the token.
 | Panes | links to hud, players, notice, shells, rules, plus force and portrait |
 | Players | roster with seat, team, coins, credits, turn marker; add, set, kick; seat-by-name |
 | Flow | pause, resume, mode, takeover, release, inject, heal, grant, special, reset, FFA |
+| Simulator | fabricates gift, chat, like, follow, join, share and subscribe events against a fake roster; `SIM` rows in Activity |
 | Activity | the live tail of what TikBox sent and what the game did with it |
 | History search | the same events from the bridge's database, filtered and paged |
 | TikTok account | the stream row id the game reads, and the ids it has heard from |
@@ -262,7 +263,79 @@ stay public on both names or the OBS panes break:
 `/`, `/game`, `/turn`, `/roster`, `/shells`, `/rules`, `/renderer.js`,
 `/overlay.css`, `/overlay.js`, `/m/`.
 
-## 7. Gates and troubleshooting
+## 7. Simulator
+
+The simulator fabricates the events TikTok would have sent, so a whole match
+can be driven with no live room. It is a panel on the console: seat a fake
+roster, then send events from its controls. The pill reads `sim ready` when the
+server relays sim frames and `simulator not available` when it does not; a
+server without the key stays disabled rather than showing an empty tail that
+looks quiet.
+
+The bridge builds a real TikBox envelope per action and pushes it through the
+same `normaliseEvent` and handler a socket frame takes. There is no side door:
+a simulated gift seats, banks turns and extends the clock exactly like a paid
+one, and a simulated chat only fires for the current controller. Activity shows
+the handler's own row with a `SIM` chip beside its kind (hover: `fabricated by
+the simulator, not sent by TikTok`). The banner `SIMULATED EVENTS — nothing
+here comes from TikTok` never comes down, the `hide simulated` toggle above the
+tail drops those rows, and `clear simulated` removes the `sim-` viewers only —
+real viewers, bots and everything else in the ledger are untouched.
+
+The actions:
+
+| Action | Form | What it sends |
+|---|---|---|
+| `gift` | `user`, `gift`, `count` | one envelope; `count` is the repeat count |
+| `chat` | `user`, `chat` | the stream's own grammar (`a:45 p:70 fire`) |
+| `like` | `user`, `likes` | one like batch of that size |
+| `follow`, `join`, `share`, `subscribe` | one click each, as the typed `user` | one event of that kind |
+| `fill` | `fill` count, `team` (`any`, `A`, `B`), `fill roster` | up to 40 fake viewers, 10 turn credits each in the active currency |
+| `clear simulated` | the button in the panel header | removes every `sim-` viewer and nothing else |
+
+The `gift` list is the catalogue the game keys on — Rose, Heart Me, Heart Me
+Flex, Money Gun, Future Encounter — plus `100-coin gift` and `1000-coin gift`,
+which are prices rather than named effects.
+
+Two things found while testing:
+
+- A typed `user` that matches nobody on the roster creates a new viewer. Ids
+  come from the name (`Alice` becomes `sim-alice`, `A B!` becomes `sim-a-b`), so
+  the same spelling always lands on the same viewer and a different spelling is
+  a different person. Type a name already on the roster (or its id) to act as
+  that viewer; the hint under `send` says so.
+- The quick scenarios aim at the turn holder, so the chat and fire ones only do
+  anything when the panel sees a viewer on turn. With nothing seated, or a bot
+  holding the tank, a scenario chat is `ignored — not-controller` and nothing
+  happens. Seat someone with `fill roster` first. (`seat 4` is a fill, not an
+  event, and needs no holder.)
+
+## 8. Pricing mode
+
+Two modes. `normal` bills the real gift price. `flat1` is the test economy: it
+overrides **only the coins→turns rate**, so every gift banks as if it cost one
+coin, whatever the sender actually paid. Everything keyed on the real price is
+unchanged:
+
+- a 500-coin Money Gun still heals its team;
+- a 1500-coin Future Encounter still steals a turn, because its purchase gate
+  reads the real price;
+- a gift in the 90–199 band still opens the shell menu at real price;
+- the catalogue check still logs a re-priced gift as a mismatch.
+
+The mode is a control-socket command, `{"t":"pricing","mode":"flat1"}` — there
+is no console button for it. The bridge owns the mode and persists it to
+`/opt/tanktok/data/pricing.json` (`TANKTOK_PRICING_FILE` overrides the path), so
+a bridge restart keeps it, and it re-announces the stored mode on every game
+connect. An unknown mode is refused and changes nothing.
+
+While `flat1` is live every charge and ledger line ends `pricing=flat1`, and
+every Activity row carries `pricing=flat1` in its detail, so a test charge can
+never read as a real one.
+
+**Switch back to `normal` before real viewers arrive.**
+
+## 9. Gates and troubleshooting
 
 Run these on the CT after a deploy:
 
@@ -282,7 +355,7 @@ Common symptoms:
 | Match change refused | a round is live; wait for the next round |
 | Picker shows one session | correct: one game process serves one match |
 
-## 8. Known gaps
+## 10. Known gaps
 
 - No turn timer.
 - First-mover edge is about 66% in bot-vs-bot play.

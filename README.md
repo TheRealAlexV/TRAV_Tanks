@@ -57,7 +57,10 @@ The game server is the only inbound surface: it serves the pages and the
 TikBox and to the game; it listens on nothing. HTTP static routes are listed at
 `wsserver.py:83-96`; the control surface is specified in
 [`docs/CONTROL-API.md`](docs/CONTROL-API.md). Running the stream is covered by
-the [`docs/OPERATOR.md`](docs/OPERATOR.md) operator manual.
+the [`docs/OPERATOR.md`](docs/OPERATOR.md) operator manual. Manual test plans:
+[`docs/TESTPLAN-SIMULATOR.md`](docs/TESTPLAN-SIMULATOR.md) for the no-TikTok
+pass; its live/TikTok plan is still a placeholder (§5), and the automated gates
+are under [Tests](#tests).
 
 ## Run it locally
 

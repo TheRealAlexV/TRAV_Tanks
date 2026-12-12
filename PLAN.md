@@ -93,7 +93,7 @@ scene.world.tanks[i].ammo = AMMO_BY_KEY["nova"]
 
 | Fact | Value |
 |---|---|
-| Feed | `wss://tikbox.therealalexv.com/ws`, nginx-proxied, unauthenticated |
+| Feed | `wss://tikbox.therealalexv.com/ws`, nginx-proxied; no sign-in needed (the `/control` web UI is the part behind oauth2-proxy SSO) |
 | Delivery | fire-and-forget fanout. A slow consumer stalls the loop for every other overlay |
 | Event | `{id, event_type, timestamp, user_id, username, display_name, profile_picture_url, data, is_simulated}` |
 | gift data | `{gift_id, gift_name, diamond_count, repeat_count, combo_count, repeat_end, gift_type, icon_url}` |

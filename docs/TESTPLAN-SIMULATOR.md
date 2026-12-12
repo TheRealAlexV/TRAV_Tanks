@@ -2,8 +2,9 @@
 
 Exercises every game feature through the simulator, with no TikTok in the path.
 One block at a time, at the console, with a stopwatch and a second window. Numbers
-are what the code enforces at repo `7ac8072` (`bridge/config.mjs`,
-`bridge/turn.mjs`); Activity prints `outcome — reason` (see the manual's answer table).
+are what the code enforces at repo `d42b913` (`bridge/config.mjs`,
+`bridge/turn.mjs`, `bridge/sim.mjs`); Activity prints `outcome — reason` (see the
+manual's answer table).
 
 **Time:** about two hours, mostly waiting on clocks and the 20 s menu.
 **Evidence:** one screenshot per block in `docs/artifacts/testplan-<date>/` plus
@@ -13,22 +14,17 @@ the values you read; §4 is the record.
 - [ ] Console at `https://tanktok.vaninollc.com/control`, signed in with Google or
       as `?op=<TANKTOK_OPERATOR_TOKEN>`; pick the one session, and check the pills:
       `online`, `operator`, a bridge name — not `bridge none`.
-- [ ] **Simulator panel**: gift (viewer, id, coins, count), chat (viewer, text),
-      like (viewer, count), viewers (create N, prefix). Rows badged `SIM`.
+- [ ] **Simulator panel**: `user`, `action` (`gift`, `chat`, `like`), then the
+      matching `gift` and `count`, `chat` or `likes`, and `send`; one-click
+      `follow`, `join`, `share`, `subscribe`; `fill` (count, `team`) then
+      `fill roster`; `clear simulated`. Rows badged `SIM`.
 - [ ] **Activity panel** beside it, live, newest first, `problems` off; OBS preview
       of `TankTok` with field, `hud`, `players`, `notice`, `rules`, and `shells`
       only while a menu is open.
 - [ ] Console left, preview right; stopwatch.
 
-**Build gate — read first.** This plan needs the Simulator panel and its
-`fake_viewers` count. At `7ac8072` the console has neither: its only injector is
-the flow panel's operator chat line, which spends no ledger credit, and the
-estate's event simulator is TikBox's `POST /api/simulator/*`. If the panel is
-missing, **stop**: every block is `not run — build absent`, and
-`node bridge/demo.mjs` is the only no-TikTok smoke. Report that; never improvise.
-
-**Gift ids the game keys on** (an id derived from the gift name will miss all of
-them; pin the id):
+**Gift ids the game keys on** (the panel's `gift` list pins these ids; a name
+derived from the gift text would miss all of them):
 
 | Gift | id | coins | effect |
 |---|---|---|---|
@@ -39,7 +35,7 @@ them; pin the id):
 | any gift | — | 90–199 | opens the 9-shell menu |
 
 ## 2. Setup ritual (before every block)
-1. Simulator: **clear simulated viewers**; note the Activity tail. Bots **off**
+1. Simulator: `clear simulated`; note the Activity tail. Bots **off**
    (`○ bots off`); Flow: **reset** scope `all` — credits and likes zero.
 2. Match settings: **hp 3**, **rounds to win 2**, **wind off**, **stage for next
    round**. Then Flow: `mode` `single` → **switch mode**, `two` → **switch mode**
@@ -50,33 +46,39 @@ them; pin the id):
 
 ## 3. Blocks
 ### 3.1 Roster fill — 4 min
-1. Simulate 8 viewers (prefix `sim-r`); read `fake_viewers`; compare the `players`
+1. `fill` 8, `team` `any`, `fill roster`; read `fake_viewers`; compare the `players`
    panel with `players`, `players-a`, `players-b`.
 2. `sudo systemctl restart tanktok-bridge`; wait for the pill; re-read the roster;
-   clear simulated viewers, then simulate 40.
-**Expect:** 8 seats split 4 A / 4 B (smaller side first, ties to A), every name in
-`players` and one of the team panes, `fake_viewers` 8 then 40, seats and balances
-surviving the restart; after the clear it reads 0 and the panes empty.
+   `clear simulated`, then `fill` 40 → `fill roster`.
+**Expect:** 8 seats split 4 A / 4 B (smaller side first, ties to A), each filled
+viewer banks **10** turn credits, every name in `players` and one of the team
+panes, `fake_viewers` 8 then 40, seats and balances surviving the restart; after
+the clear it reads 0 and the panes empty. Fills use ids `sim-sim-1` onward and
+cycle the 20-name list (Ava … Tess), so a 40 fill repeats names on distinct ids.
 **Pass** [ ] · **Fail** [ ] — record: screenshot, `fake_viewers`, panel count.
 ### 3.2 Seating economy — 5 min
-1. Rose 5655 ×1 to `sim-e1`; note the balance; then a **3-coin** gift, Heart Me
-   7934 ×1, and a 60-coin gift.
+1. `user` a name nobody holds (e.g. `econ`), `gift` `Rose`, `count` 1, `send`; note
+   the balance; then `Heart Me` ×1, then `1000-coin gift` ×1.
 2. Read `journalctl -u tanktok-bridge` around the last gift.
-**Expect:** `seat` → **1**; `banked` → 2; +2 → 4; the 60-coin gift stops at **10**
-(the cap) and logs `gift_capped … turns_lost=10 extra_coins_lost=30`, which the panel
-never shows. At `7ac8072` a seated viewer's **1-coin** gift banks nothing
-(`no-credit`); 3 coins buy a turn — 1-coin accumulation would be a spec change.
+**Expect:** `seat` → **1**; `Heart Me` +2 → 3; `1000-coin gift` stops at **10**
+(the cap) and logs `gift_capped … turns_lost=326 extra_coins_lost=978`, which the
+panel never shows. There is no free-form coin field, so the 3-coin rate shows in
+that arithmetic: 1000 coins buy 333 turns, 10 are kept and 326 lost at 3 coins
+each. A seated viewer's 1-coin gift adds no turn (`banked` when they already
+hold credits, `no-credit` at zero); 1-coin accumulation would be a spec change.
 **Pass** [ ] · **Fail** [ ] — record: balances, log line.
 ### 3.3 Turn loop — 3 min
-1. Seat `sim-t1`; confirm `hud` names their turn; note the balance.
-2. Chat `a:45`, `p:70`, `fire!` about 2 s apart; re-read the balance.
+1. `fill` 2 → `fill roster`; wait until the HUD names one of them; note the
+   balance.
+2. Chat as that viewer: `a:45`, `p:70`, `fire!` about 2 s apart; re-read the balance.
 **Expect:** applied `aim`, `power`, `fire` rows; barrel 45°, power 70; the shot
-resolves; balance drops **once**; the turn moves to the next `sim-t1`-team viewer
-with a credit, and `hud` names them.
+resolves; balance drops **once**; the turn moves to the next Team A viewer with a
+credit, and `hud` names them.
 **Pass** [ ] · **Fail** [ ] — record: three rows, balance, next holder.
 ### 3.4 Chat grammar — 4 min
-1. Turn with `sim-g1`: `FIRE!!!`; new turn: `fire?`, then `fireball`, then `f`.
-2. A viewer without the turn: `fire!`.
+1. Turn with the filled viewer the HUD names (`Ava` or `Ben`): `FIRE!!!`; new turn:
+   `fire?`, then `fireball`, then `f`.
+2. The other filled viewer: `fire!`.
 **Expect:** `FIRE!!!` fires; the other three are `ignored — unparsed` and spend
 nothing; the out-of-turn `fire!` is `ignored — not-controller` (manual: `ignored —
 not their turn`) and never reaches the game.
@@ -88,29 +90,29 @@ viewer and charges **one** credit; the third forfeits for the team — weak shot
 fires and the turn crosses, charging once not twice. Stopwatch: 30 s ±1 s.
 **Pass** [ ] · **Fail** [ ] — record: timings, balances, team after.
 ### 3.6 Roses — 2 min
-1. `sim-r1` holds the turn: Rose ×5; again ×5; then ×5 more.
-2. One rose from a viewer who is not the controller.
+1. The viewer holding the turn (e.g. `Ava`): `Rose` ×5; again ×5; then ×5 more.
+2. One rose from the other filled viewer.
 **Expect:** +10 s per five (`clock`), with the `hud` countdown and bar both moving
 10 s; the third five adds only what fits under **60 s**, and a rose at 60 s adds
 0; the non-controller's rose is `not-controller` and moves no clock.
 **Pass** [ ] · **Fail** [ ] — record: clock before/after each gift.
 ### 3.7 Shell menu — 4 min
-1. `sim-s1` sends **100 coins**; watch `shells`; within 20 s chat `3`; fire; read the HUD.
-2. Another 100-coin gift; let the 20 s pass with no digit.
+1. The turn holder (e.g. `Ava`) sends `100-coin gift` ×1; watch `shells`; within 20 s chat `3`; fire; read the HUD.
+2. Another `100-coin gift`; let the 20 s pass with no digit.
 **Expect:** `shell-menu`; nine numbered shells and a 20 s countdown; the gift also
-banks a capped 10 turns; `3` loads shell 3 on `sim-s1`'s tank and the HUD names it
+banks a capped 10 turns; `3` loads shell 3 on the gifter's tank and the HUD names it
 (`shell`); the original shell is back after the shot and `shells` is gone; expiry
 loads one random shell — never nothing.
 **Pass** [ ] · **Fail** [ ] — record: pane screenshot, shell before/after.
 ### 3.8 Money Gun — 3 min
 1. Damage the A tank to 2 hearts (one enemy shot).
-2. A seated Team A viewer sends 7168 ×1; send it again at 3 hearts.
+2. A seated Team A viewer sends `Money Gun` ×1; send it again at 3 hearts.
 **Expect:** 2 → 3 (`heal`); the second is `heal-refused`, hearts stay 3, nothing
 else changes, one heal per gift.
 **Pass** [ ] · **Fail** [ ] — record: hearts, rows.
 ### 3.9 Future Encounter — 5 min
-1. Seated A and B, B on turn; A sends 10668; pay three times, then a fourth.
-2. Between turns (shot in flight), A sends 10668.
+1. Seated A and B, B on turn; A sends `Future Encounter` ×1; pay three times, then a fourth.
+2. Between turns (shot in flight), A sends `Future Encounter`.
 **Expect:** `steal` — the turn moves to A's tank at **power 100**, B's balance
 unchanged; the fourth is `steal-refused` and refunded (notice: all three used); the
 between-turns gift is `steal-pending`, delivered on A's next turn or refunded.
@@ -188,7 +190,7 @@ The live plan is **not written yet**; every `LIVE §n` is a placeholder to fill 
 | Not covered here | Why the simulator cannot prove it | Live plan |
 |---|---|---|
 | TikTok delivery | a simulated event enters below the ingest socket; combo-end frames and fanout are not in the path | `LIVE §n` |
-| Real gift ids arriving | you type the id; production ids come from TikTok's catalogue, and the guard only *logs* a disagreement | `LIVE §n` |
+| Real gift ids arriving | the panel sends a fixed priced preset; production ids come from TikTok's catalogue, and the guard only *logs* a disagreement | `LIVE §n` |
 | Real likes batching | simulated likes are discrete and ordered; TikTok batches and reorders | `LIVE §n` |
 | SSO identity mapping | both console routes are already authenticated here; a wrong allowlist entry looks like a password problem | `LIVE §n` |
 | TikBox socket resilience | the simulator never opens that socket: reconnect, slow-consumer stall and filtering under load are untested | `LIVE §n` |
