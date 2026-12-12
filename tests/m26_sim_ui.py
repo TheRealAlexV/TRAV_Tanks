@@ -27,7 +27,13 @@ Checks, one printed PASS/FAIL line each:
  10. history rows carry the same SIM chip;
  11. a stream filter that is not sim-safe raises the panel's note;
  12. at 390 px the page does not scroll sideways;
- 13. with the game stopped every simulator control is disabled.
+ 13. with the game stopped every simulator control is disabled;
+ 14. 1-coin test pricing: a switch in the Simulator section that shows only the
+     mode the 0x03 frame reports; on, it raises the amber note on the panel,
+     in the operator strip and in the match strip; a refusal (an invalid mode
+     sent from the console's own socket) shows the server's reason and leaves
+     the switch on the server's mode; off clears every surface; keyboard and
+     390 px are covered.
 
 Screenshots land beside this run's temporary directory (M26_OUT).  No
 third-party Python packages: the browser plumbing is Node.
@@ -386,6 +392,106 @@ async function main() {
       { timeout: 8000, label: 'note cleared' });
     check('the safe filter takes the note away again', (await cdp.eval("document.getElementById('sim-stream').hidden")) === true);
 
+    // 10b. 1-coin test pricing -----------------------------------------------
+    const P = {
+      sw: () => cdp.eval(`(() => { const e = document.getElementById('pricing-sw');
+        return { checked: e.getAttribute('aria-checked'), word: e.textContent.trim().replace(/\\s+/g, ' '),
+                 disabled: e.disabled, pending: e.getAttribute('data-pending'), role: e.getAttribute('role'),
+                 inSim: !!e.closest('#sim-sec') }; })()`),
+      shown: (id) => cdp.eval(`(() => { const e = document.getElementById(${JSON.stringify(id)});
+        return !!e && !e.hidden && e.getBoundingClientRect().height > 0; })()`),
+      logHas: (re) => cdp.eval(`[...document.querySelectorAll('#log li')].some((li) => new RegExp(${JSON.stringify(re)}).test(li.textContent))`),
+      alertText: () => cdp.eval(`(() => { const a = document.getElementById('alert');
+        return a.hidden ? '' : a.textContent.replace(/\\s+/g, ' ').trim(); })()`),
+    };
+    const NOTE = 'TEST PRICING — every gift banks 1 coin (real prices still trigger their effects)';
+    const noteOf = (id) => cdp.eval(`(document.getElementById(${JSON.stringify(id)}).textContent || '').replace(/\\s+/g, ' ').trim()`);
+
+    await waitFor(async () => (await P.sw()).checked === 'false' && !(await P.sw()).disabled,
+      { timeout: 8000, label: 'pricing switch live and off' });
+    const off0 = await P.sw();
+    check('the pricing switch sits in the Simulator section as a switch labelled "1-coin test pricing"',
+      off0.inSim && off0.role === 'switch' && /1-coin test pricing/.test(off0.word), JSON.stringify(off0));
+    check('with normal pricing no amber note is on screen',
+      !(await P.shown('pricing-flat')) && !(await P.shown('pricing-strip')) &&
+      !/TEST PRICING/.test(await text(cdp, '#s-mode')));
+    check('the page is not told flat1 when the frame says normal',
+      !lastState || !lastState.pricing || lastState.pricing.mode === 'normal',
+      JSON.stringify(lastState && lastState.pricing));
+
+    await realClick(cdp, '#pricing-sw');
+    await waitFor(async () => (await P.sw()).checked === 'true', { timeout: 8000, label: 'pricing flat1' });
+    const on1 = await P.sw();
+    check('toggling on: the server replies ok with mode flat1',
+      await P.logHas('reply \\{"t":"pricing","ok":true,"mode":"flat1"\\}'));
+    check('toggling on: the state frame carries pricing flat1 and the switch reflects it',
+      on1.checked === 'true' && /●/.test(on1.word) &&
+      (lastState && lastState.pricing && lastState.pricing.mode === 'flat1'),
+      JSON.stringify({ on1, frame: lastState && lastState.pricing }));
+    check('the amber note shows on the panel, word for word', (await P.shown('pricing-flat')) &&
+      (await noteOf('pricing-flat')) === NOTE, await noteOf('pricing-flat'));
+    check('the same note shows in the operator strip', (await P.shown('pricing-strip')) &&
+      (await noteOf('pricing-strip')) === NOTE, await noteOf('pricing-strip'));
+    const mode1 = await text(cdp, '#s-mode');
+    check('the match-state strip carries the test-pricing flag', /TEST PRICING/.test(mode1) &&
+      (await cdp.eval("document.getElementById('c-round').getAttribute('data-flat1')")) === 'true', mode1);
+    const amber = await cdp.eval(`(() => { const n = getComputedStyle(document.getElementById('pricing-flat'));
+      return { border: n.borderLeftColor, gold: getComputedStyle(document.documentElement).getPropertyValue('--gold').trim() }; })()`);
+    check('the note uses the palette amber (--gold), no new colour', amber.border === 'rgb(255, 209, 92)' && /ffd15c/i.test(amber.gold), JSON.stringify(amber));
+    await cdp.shot('10-flat1-on.png');
+
+    // At 390 px with the note up: nothing scrolls sideways, the switch stays on screen.
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
+    await sleep(250);
+    const narrowP = await cdp.eval(`(() => { const r = document.getElementById('pricing-sw').getBoundingClientRect();
+      return { sw: document.scrollingElement.scrollWidth, cw: document.scrollingElement.clientWidth,
+               left: Math.round(r.left), right: Math.round(r.right), h: Math.round(r.height) }; })()`);
+    check('at 390 px with test pricing on there is no sideways scroll and the switch is a 44 px target',
+      narrowP.sw <= narrowP.cw + 1 && narrowP.left >= 0 && narrowP.right <= 391 && narrowP.h >= 44, JSON.stringify(narrowP));
+    await cdp.shot('11-flat1-390px.png');
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1700, deviceScaleFactor: 1, mobile: false });
+    await sleep(150);
+
+    // A refusal: the console's own socket sends an invalid mode (the next pricing
+    // frame is rewritten on its way out), the server refuses, and the switch stays
+    // on the server's truth, which is still flat1.
+    await cdp.eval(`(() => { const send = WebSocket.prototype.send; window.__realSend = send;
+      WebSocket.prototype.send = function (d) {
+        if (typeof d === 'string' && d.indexOf('"t":"pricing"') > -1) {
+          WebSocket.prototype.send = send; d = JSON.stringify({ t: 'pricing', mode: 'bogus' }); window.__sentBad = d;
+        }
+        return send.call(this, d); }; return true; })()`);
+    await realClick(cdp, '#pricing-sw');
+    await waitFor(async () => /bad-field:mode/.test(await P.alertText()), { timeout: 8000, label: 'pricing refusal alert' });
+    const bad = await P.alertText();
+    check('the invalid mode really went out on the console\'s own socket',
+      (await cdp.eval('window.__sentBad')) === '{"t":"pricing","mode":"bogus"}');
+    check('a refusal surfaces the server\'s reason', /pricing refused/.test(bad) && /bad-field:mode/.test(bad), bad);
+    await sleep(400);
+    const afterBad = await P.sw();
+    check('after the refusal the switch still shows the server\'s mode (flat1), not the click',
+      afterBad.checked === 'true' && afterBad.pending === null && (await P.shown('pricing-flat')) &&
+      (await P.shown('pricing-strip')), JSON.stringify(afterBad));
+    await cdp.shot('12-pricing-refused.png');
+
+    // Off again, from the keyboard: focus, Enter.
+    await cdp.eval("document.getElementById('pricing-sw').focus(); true");
+    check('the pricing switch is keyboard reachable (a button, enabled, takes focus)',
+      (await cdp.eval("document.activeElement && document.activeElement.id")) === 'pricing-sw' &&
+      (await cdp.eval("document.getElementById('pricing-sw').tabIndex")) >= 0);
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await waitFor(async () => (await P.sw()).checked === 'false', { timeout: 8000, label: 'pricing normal' });
+    check('toggling off from the keyboard: reply ok mode normal, state normal',
+      (await P.logHas('reply \\{"t":"pricing","ok":true,"mode":"normal"\\}')) &&
+      lastState && lastState.pricing && lastState.pricing.mode === 'normal',
+      JSON.stringify(lastState && lastState.pricing));
+    check('toggling off clears the panel note, the strip line and the match-strip flag',
+      !(await P.shown('pricing-flat')) && !(await P.shown('pricing-strip')) &&
+      !/TEST PRICING/.test(await text(cdp, '#s-mode')) &&
+      (await cdp.eval("document.getElementById('c-round').getAttribute('data-flat1')")) === 'false');
+    await cdp.shot('13-flat1-off.png');
+
     // 11. keyboard reach -----------------------------------------------------
     const kb = await cdp.eval(`(() => {
       const el = document.getElementById('sim-fill'); el.focus();
@@ -421,6 +527,9 @@ async function main() {
     })`);
     check('with the socket down every simulator control is disabled',
       dead.total > 0 && dead.disabled === dead.total, JSON.stringify(dead));
+    const deadP = await P.sw();
+    check('with the socket down the pricing switch is disabled and still shows the last server mode (normal)',
+      deadP.disabled === true && deadP.checked === 'false', JSON.stringify(deadP));
     await cdp.shot('09-offline.png');
   } finally {
     try { if (cdp) cdp.ws.close(); } catch {}

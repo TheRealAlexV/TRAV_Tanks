@@ -310,6 +310,19 @@
   #sim-reply[data-ok="true"] { color: var(--a); }
   #sim-reply[data-ok="false"] { color: var(--b-pale); }
   #sim-stream { margin: 0 0 6px; color: var(--b-pale); }
+
+  /* Test pricing is a lever, not a setting: it sits with the fabricator and it
+     must be impossible to miss while it is on.  Three surfaces carry it, all in
+     the amber the palette already uses for "look here": the panel note, a line
+     in the operator strip, and the round cell of the match strip. */
+  .pricing-block { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; margin-bottom: 6px; }
+  .pricing-block .switch { flex: 0 1 300px; width: auto; min-width: 0; }
+  .pricing-block .note { flex: 1 1 240px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+  #pricing-sw[aria-checked="true"] { border-color: var(--gold); }
+  #pricing-sw[aria-checked="true"] .switch-word { color: var(--gold); }
+  #pricing-strip { flex: 1 1 100%; margin: 2px 0 0; }
+  .live .cell[data-flat1="true"] .sub { color: var(--gold); }
+
   .diag-row .simchip {
     flex: 0 0 auto; border: 1px solid var(--gold); padding: 0 4px;
     font-size: 8px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold);
@@ -324,6 +337,7 @@
     <span class="pill" id="role" data-ok="false">viewer</span>
     <span class="pill" id="bridge" data-ok="false">bridge none</span>
     <span class="pill" id="paused" hidden data-ok="false">paused</span>
+    <p class="note" id="pricing-strip" role="status" aria-live="polite" hidden><b>TEST PRICING</b> — every gift banks 1 coin (real prices still trigger their effects)</p>
     <a class="pill link" id="to-play" href="/play" title="drive one tank by hand, no coins">test play →</a>
     <button id="disconnect" type="button" hidden>disconnect</button>
   </div>
@@ -359,7 +373,7 @@
       <b id="s-phase">-</b>
       <span class="sub" id="s-phase-sub">waiting for a frame</span>
     </div>
-    <div class="cell">
+    <div class="cell" id="c-round">
       <span class="lbl">round</span>
       <b id="s-round">-</b>
       <span class="sub" id="s-mode">-</span>
@@ -497,6 +511,21 @@
     <p class="sim-banner">SIMULATED EVENTS — nothing here comes from TikTok</p>
     <p class="note small" id="sim-unavailable" hidden>The state frame carries no <code>sim</code> key, so this server cannot fabricate events. Fill, send and clear stay disabled.</p>
     <p class="hint" id="sim-stream" role="status" aria-live="polite" hidden></p>
+
+    <!-- Test pricing is a lever, not a live setting, so it lives beside the
+         fabricator rather than with the bots and match rules.  It is a switch
+         whose state is only ever the mode the frame reports: a click asks, the
+         frame answers, and until it does the switch keeps showing the last
+         truth it was given.  While flat1 is on the note stays up here and a
+         line stays up in the operator strip and in the match strip. -->
+    <div class="sim-block pricing-block">
+      <button type="button" class="switch" id="pricing-sw" role="switch"
+              aria-checked="false" aria-describedby="pricing-sub" data-control data-pricing>
+        <span class="switch-word" id="pricing-word">○ 1-coin test pricing</span>
+        <span class="switch-sub" id="pricing-sub">waiting for a frame…</span>
+      </button>
+      <p class="note" id="pricing-flat" role="status" aria-live="polite" hidden><b>TEST PRICING</b> — every gift banks 1 coin (real prices still trigger their effects)</p>
+    </div>
 
     <div class="sim-grid">
       <div class="sim-block">
@@ -1053,8 +1082,11 @@
     // The simulator is a server feature as well: no sim key in the frame means
     // no way to fabricate an event, so its controls stay disabled and say so.
     var simOk = ok && sim.supported === true;
-    var sl = document.querySelectorAll("#sim-sec [data-control]");
+    var sl = document.querySelectorAll("#sim-sec [data-control]:not([data-pricing])");
     for (var k = 0; k < sl.length; k++) { sl[k].disabled = !simOk; }
+    // Test pricing rides in the simulator section but is not a simulator
+    // feature: it answers to the socket and to a frame that reports a mode.
+    $("pricing-sw").disabled = !ok || pricing.supported !== true;
     // History paging depends on both the socket and a cursor from the server.
     $("diag-hist-older").disabled = !ok || diag.histBefore == null || diag.histBusy;
     if (rulesOk && editorRules && editorRules.length >= RULES_MAX) {
@@ -1692,6 +1724,16 @@
       if (typeof msg.ok === "boolean") { simReply(msg); }
       return;
     }
+    // A pricing answer is that lever's own receipt.  It never becomes the drawn
+    // state — the frame is — so a refusal leaves the switch on the server's
+    // truth while the reason stays in the alert, in the server's own words.
+    if (msg.t === "pricing") {
+      settle("pricing");
+      if (typeof msg.ok !== "boolean") { return; }
+      if (msg.ok) { clearAlert(); addLog("reply", msg); }
+      else { raise("pricing", msg.reason || "no reason given"); addLog("reply", msg); }
+      return;
+    }
     if (typeof msg.ok !== "boolean") { return; }
 
     // A rules reply is answered by the rules section alone: it is never a
@@ -1786,6 +1828,20 @@
     renderSim();
     if (simWas !== sim.supported) { syncEnabled(); }
 
+    // The pricing key is the only proof the server can report the economy, and
+    // its mode is the only thing the switch is ever allowed to draw.
+    var priceWas = pricing.supported;
+    var pm = s.pricing && typeof s.pricing === "object" ? s.pricing.mode : null;
+    if (typeof pm === "string") {
+      pricing.supported = true;
+      pricing.mode = pm;
+    } else if (pricing.supported === null) {
+      pricing.supported = false;
+      pricing.mode = null;
+    }
+    renderPricing();
+    if (priceWas !== pricing.supported) { syncEnabled(); }
+
     state.phase = typeof s.phase === "string" ? s.phase : "";
     state.round = s.round;
     state.wins = Array.isArray(s.wins) ? s.wins : [0, 0];
@@ -1843,6 +1899,11 @@
      words and the Activity row is the receipt.  A server without the sim key
      gets a named, disabled panel, never a quiet-looking tail. */
   var sim = { supported: null, fakeViewers: 0, seq: 0 };
+
+  /* Test pricing: a lever the game server owns.  The mode here is only ever a
+     copy of what the last frame reported, so the switch cannot drift ahead of
+     the game and a refusal cannot leave a lie on screen. */
+  var pricing = { supported: null, mode: null };
 
   /* The catalogue the game keys on, then two priced presets.  A preset uses an
      id the effects table does not know: it is a price, so it seats and credits
@@ -2023,6 +2084,35 @@
     renderSimStream();
   }
 
+  /* The pricing surfaces, all three drawn from one place: the switch word, the
+     panel note, the operator strip line, and the round cell (in renderLive).
+     None of them is ever set from a click, so a refused switch snaps back the
+     moment the next frame disagrees with it. */
+  var PRICING_NOTE = "TEST PRICING \u2014 every gift banks 1 coin" +
+    " (real prices still trigger their effects)";function renderPricing() {
+    var flat = pricing.supported === true && pricing.mode === "flat1";
+    var sw = $("pricing-sw");
+    sw.setAttribute("aria-checked", flat ? "true" : "false");
+    $("pricing-word").textContent = (flat ? "\u25cf " : "\u25cb ") + "1-coin test pricing";
+    $("pricing-sub").textContent =
+      pricing.supported === null ? "waiting for a frame\u2026" :
+      pricing.supported !== true ? "this server reports no pricing mode" :
+      flat ? "flat1 \u2014 every gift banks 1 coin, whatever it costs"
+           : "normal \u2014 every gift bills its real price";
+    $("pricing-flat").hidden = !flat;
+    $("pricing-strip").hidden = !flat;
+    // A switch whose socket is gone must not look pressable; the gate itself
+    // lives in syncEnabled so one rule covers every control.
+    sw.title = flat ? PRICING_NOTE : "test-only: bill every gift as 1 coin";
+  }
+  function requestPricing(flat) {
+    var mode = flat ? "flat1" : "normal";
+    if (pricing.supported !== true) {
+      raise("pricing", "this server reports no pricing mode"); return;
+    }
+    if (send({ t: "pricing", mode: mode })) { markPending("pricing", $("pricing-sw")); }
+  }
+
   /* ---- simulator wiring: every control builds one frame and sends it ------ */
   function simGiftFrame(user, g, repeat) {
     return simSendEvent("gift", user,
@@ -2070,6 +2160,13 @@
     btn.addEventListener("click", function () {
       simSendEvent(btn.getAttribute("data-sim"), simActorFor(simUserName()));
     });
+  });
+
+  // One press asks the server for the other mode.  Nothing is drawn from it:
+  // the switch, the note and both strips follow the next frame.
+  $("pricing-sw").addEventListener("click", function () {
+    var flat = pricing.supported === true && pricing.mode === "flat1";
+    requestPricing(!flat);
   });
 
   var simNewViewers = 0;
@@ -2140,7 +2237,10 @@
       : inRound() ? "round live" : "between rounds";
 
     $("s-round").textContent = state.round == null ? "-" : state.round;
-    $("s-mode").textContent = (state.mode || "-") + (state.paused ? " · paused" : "");
+    var flat1 = pricing.supported === true && pricing.mode === "flat1";
+    $("s-mode").textContent = (state.mode || "-") + (state.paused ? " · paused" : "") +
+      (flat1 ? " · TEST PRICING 1-coin" : "");
+    $("c-round").setAttribute("data-flat1", flat1 ? "true" : "false");
 
     $("s-score").textContent = fmt(state.wins[0]) + " – " + fmt(state.wins[1]);
     var target = state.matchCfg ? state.matchCfg.rounds_to_win : state.target;
@@ -2917,6 +3017,7 @@
   simGiftOptions();
   simSyncAction();
   renderSim();
+  renderPricing();
   syncEnabled();
   renderDiagNote();
   renderDiagAccount();
