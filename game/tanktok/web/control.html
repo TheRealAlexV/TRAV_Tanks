@@ -278,6 +278,42 @@
   #diag-hist-wrap { margin-top: 6px; }
   #diag-hist-wrap > summary { cursor: pointer; }
   #acct-explain code { color: var(--gold); background: var(--ground-deep); padding: 0 3px; }
+
+  /* ---- 9. simulator: the events TikTok would have sent ------------------ *
+     The banner never comes down, so no screenshot of this console can ever be
+     mistaken for a live account.  Controls borrow the console's own box and
+     type scale: the panel reads as one more instrument, not an app inside the
+     app.  Nothing is coloured by "simulated" except the Activity chip and this
+     banner, so the eye goes to the events, not the plumbing. */
+  .sim-banner {
+    border: 1px solid var(--gold); background: rgba(255, 209, 92, .1);
+    margin: 0 0 6px; padding: 3px 7px;
+    color: var(--gold); font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+  }
+  .sim-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 6px; align-items: start; }
+  @media (max-width: 860px) { .sim-grid { grid-template-columns: 1fr; } }
+  .sim-block { border: 1px solid var(--edge-soft); padding: 5px 6px; min-width: 0; }
+  .sim-list { display: flex; flex-wrap: wrap; gap: 3px; list-style: none; margin: 4px 0 0; padding: 0; }
+  .sim-name {
+    display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; max-width: 100%;
+    border: 1px solid var(--edge); padding: 0 5px;
+    font-size: 10px; line-height: 16px; color: var(--a-pale); overflow-wrap: anywhere;
+  }
+  .sim-name b { color: var(--text); font-weight: 700; }
+  .sim-name .t { font-size: 8px; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); }
+  .sim-name[data-team="A"] { border-color: var(--a-mid); }
+  .sim-name[data-team="B"] { border-color: var(--b-mid); color: var(--b-pale); }
+  .sim-name[data-team="B"] .t { color: var(--b-pale); }
+  #sim-gift { flex: 1 1 150px; min-width: 0; max-width: 100%; }
+  #sim-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 0; }
+  #sim-reply { margin: 4px 0 0; min-height: 1.5em; color: var(--faint); overflow-wrap: anywhere; }
+  #sim-reply[data-ok="true"] { color: var(--a); }
+  #sim-reply[data-ok="false"] { color: var(--b-pale); }
+  #sim-stream { margin: 0 0 6px; color: var(--b-pale); }
+  .diag-row .simchip {
+    flex: 0 0 auto; border: 1px solid var(--gold); padding: 0 4px;
+    font-size: 8px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold);
+  }
 </style>
 </head>
 <body data-link="down">
@@ -371,6 +407,7 @@
       <button type="button" class="tog" data-diag-kind="follow" aria-pressed="true"><span class="mk">●</span> follow</button>
       <button type="button" class="tog" data-diag-kind="other" aria-pressed="true"><span class="mk">●</span> other</button>
       <button type="button" class="tog" id="diag-problems" aria-pressed="false"><span class="mk">○</span> only problems</button>
+      <button type="button" class="tog" id="diag-nosim" aria-pressed="false"><span class="mk">○</span> hide simulated</button>
     </div>
     <div class="row">
       <label for="diag-text">find</label>
@@ -443,6 +480,93 @@
     <ul id="acct-streams" class="stream-list" aria-label="observed streams"></ul>
   </section>
 </div>
+
+  <!-- 9. simulator: the events TikTok would have sent, fabricated by the bridge.
+       Each frame goes through the same handler a socket frame takes, so a
+       simulated gift seats and credits exactly like a real one; the Activity
+       row says SIM and the banner never comes down.  A server with no sim key
+       says so and leaves the panel disabled rather than letting an empty tail
+       pass for a quiet one. -->
+  <section class="group" id="sim-sec" aria-labelledby="h-sim">
+    <div class="ghead">
+      <span class="eyebrow" id="h-sim">simulator</span>
+      <span class="pill" id="sim-state" data-ok="false">simulator not available</span>
+      <span class="pill" id="sim-viewers" data-ok="false">fake viewers 0</span>
+      <button type="button" id="sim-clear" data-control>clear simulated</button>
+    </div>
+    <p class="sim-banner">SIMULATED EVENTS — nothing here comes from TikTok</p>
+    <p class="note small" id="sim-unavailable" hidden>The state frame carries no <code>sim</code> key, so this server cannot fabricate events. Fill, send and clear stay disabled.</p>
+    <p class="hint" id="sim-stream" role="status" aria-live="polite" hidden></p>
+
+    <div class="sim-grid">
+      <div class="sim-block">
+        <div class="row">
+          <label for="sim-count">fill</label>
+          <input id="sim-count" type="number" min="1" max="40" step="1" inputmode="numeric" value="8" data-control>
+          <label for="sim-team">team</label>
+          <select id="sim-team" data-control>
+            <option value="any">any</option>
+            <option value="A">A</option>
+            <option value="B">B</option>
+          </select>
+          <button type="button" id="sim-fill" data-control>fill roster</button>
+        </div>
+        <p class="hint" id="sim-fill-note">no fill yet: this seats fake viewers the way TikTok seats real ones.</p>
+        <ul class="sim-list" id="sim-roster" role="list" aria-label="filled viewers"></ul>
+      </div>
+
+      <div class="sim-block">
+        <div class="row">
+          <label for="sim-user">user</label>
+          <input id="sim-user" class="wide" type="text" placeholder="viewer name" autocomplete="off" spellcheck="false" data-control>
+          <label for="sim-action">action</label>
+          <select id="sim-action" data-control>
+            <option value="gift">gift</option>
+            <option value="chat">chat</option>
+            <option value="like">like</option>
+          </select>
+        </div>
+        <div class="row" id="sim-gift-row">
+          <label for="sim-gift">gift</label>
+          <select id="sim-gift" data-control></select>
+          <label for="sim-repeat">count</label>
+          <input id="sim-repeat" type="number" min="1" max="99" step="1" inputmode="numeric" value="1" data-control>
+        </div>
+        <div class="row" id="sim-chat-row" hidden>
+          <label for="sim-text">chat</label>
+          <input id="sim-text" class="wide" type="text" placeholder="a:45 p:70 fire" autocomplete="off" spellcheck="false" data-control>
+        </div>
+        <div class="row" id="sim-like-row" hidden>
+          <label for="sim-likes">likes</label>
+          <input id="sim-likes" type="number" min="0" step="1" inputmode="numeric" value="1000" data-control>
+        </div>
+        <div class="row">
+          <button type="button" id="sim-send" data-control>send</button>
+          <span class="hint" id="sim-send-hint">one send · a name already on the roster acts as that viewer</span>
+        </div>
+        <div class="row" role="group" aria-label="one-click events">
+          <span class="hint">one click:</span>
+          <button type="button" data-sim="follow" data-control>follow</button>
+          <button type="button" data-sim="join" data-control>join</button>
+          <button type="button" data-sim="share" data-control>share</button>
+          <button type="button" data-sim="subscribe" data-control>subscribe</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="sim-quick" role="group" aria-label="quick scenarios">
+      <span class="hint">quick scenarios, each acting as the turn holder:</span>
+      <button type="button" data-scenario="seat4" data-control>seat 4</button>
+      <button type="button" data-scenario="chat" data-control>chat a:45 p:70</button>
+      <button type="button" data-scenario="fire" data-control>fire</button>
+      <button type="button" data-scenario="like" data-control>like 1000</button>
+      <button type="button" data-scenario="gift100" data-control>100-coin gift</button>
+      <button type="button" data-scenario="moneygun" data-control>Money Gun</button>
+      <button type="button" data-scenario="future" data-control>Future Encounter</button>
+      <button type="button" data-scenario="follownew" data-control>follow new viewer</button>
+    </div>
+    <p class="hint" id="sim-reply" role="status" aria-live="polite">nothing sent yet</p>
+  </section>
 
   <div class="cols">
     <div>
@@ -926,6 +1050,11 @@
     var rulesOk = ok && state.rulesSupported === true;
     var rl = document.querySelectorAll("#rules-sec [data-control]");
     for (var j = 0; j < rl.length; j++) { rl[j].disabled = !rulesOk; }
+    // The simulator is a server feature as well: no sim key in the frame means
+    // no way to fabricate an event, so its controls stay disabled and say so.
+    var simOk = ok && sim.supported === true;
+    var sl = document.querySelectorAll("#sim-sec [data-control]");
+    for (var k = 0; k < sl.length; k++) { sl[k].disabled = !simOk; }
     // History paging depends on both the socket and a cursor from the server.
     $("diag-hist-older").disabled = !ok || diag.histBefore == null || diag.histBusy;
     if (rulesOk && editorRules && editorRules.length >= RULES_MAX) {
@@ -990,6 +1119,7 @@
     awayMark: null,
     kinds: { gift: true, chat: true, like: true, follow: true, other: true },
     problems: false,
+    nosim: false,        // hide rows the simulator fabricated (detail.sim)
     text: "",
     likeTimes: [],
     hist: [],
@@ -1052,9 +1182,17 @@
     if (o === "refused") { return "refused \u2014 " + (r || "no reason given"); }
     return r || "applied";
   }
+  /* The bridge puts `sim: true` on the detail of every fabricated row, live and
+     persisted; nothing else may claim it. */
+  function diagSimulated(ev) {
+    return !!(ev && ev.detail && ev.detail.sim === true);
+  }
   function diagMatches(ev) {
     if (!ev) { return false; }
     if (!diag.kinds[diagKind(ev.kind)]) { return false; }
+    // A simulated event is a real event everywhere except its origin; hiding
+    // them is how the operator reads a live-only tail during a stream.
+    if (diag.nosim && diagSimulated(ev)) { return false; }
     if (diag.problems && ev.outcome !== "ignored" && ev.outcome !== "refused") { return false; }
     var q = diag.text.trim().toLowerCase();
     if (q) {
@@ -1114,6 +1252,17 @@
     chip.className = "chip";
     chip.textContent = diagKind(ev.kind);
     li.appendChild(chip);
+
+    // A simulated row says so right beside its kind, before the name: a gift
+    // the console fabricated must never read as a paid one.
+    if (diagSimulated(ev)) {
+      var simchip = document.createElement("span");
+      simchip.className = "simchip";
+      simchip.textContent = "SIM";
+      simchip.title = "fabricated by the simulator, not sent by TikTok";
+      li.appendChild(simchip);
+      li.setAttribute("data-sim", "true");
+    }
 
     var who = document.createElement("span");
     who.className = "who";
@@ -1204,6 +1353,7 @@
       events.length ? events[events.length - 1].id : "-",
       burst ? "b" : "-",
       diag.text, diag.problems ? "p" : "-",
+      diag.nosim ? "n" : "-",
       diag.kinds.gift, diag.kinds.chat, diag.kinds.like, diag.kinds.follow, diag.kinds.other
     ].join("|");
     var liveEl = $("diag-live");
@@ -1490,6 +1640,9 @@
         : "no streams observed yet";
       list.appendChild(none);
     }
+    // The simulator's note reads the same filter, so it is redrawn here rather
+    // than on a timer of its own.
+    renderSimStream();
   }
   function acctSay(text, problem) {
     var el = $("acct-reply");
@@ -1532,6 +1685,13 @@
       return;
     }
     if (msg.t === "stream" && typeof msg.ok === "boolean") { diagStreamReply(msg); return; }
+    // A simulator answer is the panel's own business: it lands in the panel's
+    // one reply line, never in the global alert and never in the command log,
+    // because "not their turn" is an expected answer here, not a fault.
+    if (msg.t === "sim") {
+      if (typeof msg.ok === "boolean") { simReply(msg); }
+      return;
+    }
     if (typeof msg.ok !== "boolean") { return; }
 
     // A rules reply is answered by the rules section alone: it is never a
@@ -1613,6 +1773,19 @@
       renderDiagNote();
     }
 
+    // The sim key is the only proof the server can fabricate an event: without
+    // it the panel is named "not available" and its controls stay disabled, so
+    // an empty Activity tail can never be read as a quiet stream.
+    var simWas = sim.supported;
+    if (s.sim && typeof s.sim === "object") {
+      sim.supported = s.sim.enabled === true;
+      sim.fakeViewers = Number(s.sim.fake_viewers) || 0;
+    } else if (sim.supported === null) {
+      sim.supported = false;
+    }
+    renderSim();
+    if (simWas !== sim.supported) { syncEnabled(); }
+
     state.phase = typeof s.phase === "string" ? s.phase : "";
     state.round = s.round;
     state.wins = Array.isArray(s.wins) ? s.wins : [0, 0];
@@ -1662,6 +1835,269 @@
     if (!state.bridgeSeen) { return false; }
     return (Date.now() + (state.skew || 0)) - state.bridgeNow < 6000;
   }
+
+  /* ----------------------------------------------------------- 9. simulator --
+     The server relays {"t":"sim",action,...} to the bridge, which fabricates a
+     real event and runs it through the handler a TikTok frame takes.  This
+     panel therefore never invents an outcome: the reply is the bridge's own
+     words and the Activity row is the receipt.  A server without the sim key
+     gets a named, disabled panel, never a quiet-looking tail. */
+  var sim = { supported: null, fakeViewers: 0, seq: 0 };
+
+  /* The catalogue the game keys on, then two priced presets.  A preset uses an
+     id the effects table does not know: it is a price, so it seats and credits
+     like any gift of that price (100 opens the shell menu), and no named
+     effect fires. */
+  var SIM_GIFTS = [
+    { name: "Rose", id: 5655, coins: 1 },
+    { name: "Heart Me", id: 7934, coins: 1 },
+    { name: "Heart Me Flex", id: 10802, coins: 99 },
+    { name: "Money Gun", id: 7168, coins: 500 },
+    { name: "Future Encounter", id: 10668, coins: 1500 },
+    { name: "100-coin gift", id: 990100, coins: 100 },
+    { name: "1000-coin gift", id: 991000, coins: 1000 }
+  ];
+
+  function simGiftByName(name) {
+    for (var gi = 0; gi < SIM_GIFTS.length; gi++) {
+      if (SIM_GIFTS[gi].name === name) { return SIM_GIFTS[gi]; }
+    }
+    return null;
+  }
+  function simGiftPick() {
+    return SIM_GIFTS[Number($("sim-gift").value)] || SIM_GIFTS[0];
+  }
+  function simGiftOptions() {
+    var sel = $("sim-gift");
+    for (var go = 0; go < SIM_GIFTS.length; go++) {
+      var opt = document.createElement("option");
+      opt.value = String(go);
+      opt.textContent = SIM_GIFTS[go].name + " \u00b7 " + SIM_GIFTS[go].coins +
+        (SIM_GIFTS[go].coins === 1 ? " coin" : " coins");
+      sel.appendChild(opt);
+    }
+  }
+
+  /* One line for every sim answer, refusal included: the panel never sends the
+     operator to the global alert for something a click was meant to try. */
+  function simSay(text, ok) {
+    var el = $("sim-reply");
+    el.textContent = text;
+    el.setAttribute("data-ok", ok === true ? "true" : ok === false ? "false" : "none");
+  }
+  function simSend(frame, label) {
+    if (sim.supported !== true) {
+      simSay("simulator not available \u2014 this server relays no sim frames", false);
+      return false;
+    }
+    if (!send(frame)) { simSay("not sent \u2014 see the alert above", false); return false; }
+    simSay("sent " + label + "\u2026", null);
+    return true;
+  }
+  function simSendEvent(action, user, extra) {
+    var frame = { t: "sim", action: action, user: user };
+    if (extra) {
+      Object.keys(extra).forEach(function (k) { frame[k] = extra[k]; });
+    }
+    return simSend(frame, action);
+  }
+
+  function simUserName() { return ($("sim-user").value || "").trim(); }
+
+  /* The viewer the frame says holds the tank, if any. */
+  function simController() {
+    for (var vi = 0; vi < state.viewers.length; vi++) {
+      var v = state.viewers[vi];
+      if (v && v.up === true) {
+        return { id: String(v.id || ""), name: String(v.name || v.id || "") };
+      }
+    }
+    return null;
+  }
+
+  /* The bridge derives a viewer's id from the name it is given: `Ava` becomes
+     `sim-ava`, which is a *different* viewer from the seated `sim-sim-1` whose
+     name is Ava.  So a name that is already on the roster, or a roster id, is
+     sent as the id stem (`sim-1`), which the bridge turns back into the same
+     viewer.  Anything else goes through untouched and makes a new viewer: that
+     is the honest meaning of typing a name nobody holds. */
+  function simActorFor(text) {
+    var want = String(text == null ? "" : text).trim();
+    if (!want) { return want; }
+    for (var ai = 0; ai < state.viewers.length; ai++) {
+      var v = state.viewers[ai];
+      if (!v) { continue; }
+      var id = String(v.id == null ? "" : v.id);
+      if (v.name === want || id === want) {
+        return id.indexOf("sim-") === 0 ? id.slice(4) : want;
+      }
+    }
+    return want;
+  }
+  /* A one-click scenario acts as the turn holder, so a chat can actually fire;
+     with nothing seated it acts as the typed name. */
+  function simScenarioUser(fallback) {
+    var ctl = simController();
+    if (ctl) { return simActorFor(ctl.id); }
+    return simActorFor(simUserName()) || fallback;
+  }
+
+  function simFillList(msg) {
+    var seated = Array.isArray(msg.seated) ? msg.seated : [];
+    var list = $("sim-roster");
+    list.textContent = "";
+    for (var si = 0; si < seated.length; si++) {
+      var s = seated[si] && typeof seated[si] === "object" ? seated[si] : {};
+      var team = s.team == null ? "?" : String(s.team);
+      var li = document.createElement("li");
+      li.className = "sim-name";
+      li.setAttribute("data-team", team);
+      li.title = "id: " + (s.id == null ? "?" : String(s.id));
+      var b = document.createElement("b");
+      b.textContent = s.name == null ? String(s.id == null ? "?" : s.id) : String(s.name);
+      li.appendChild(b);
+      var t = document.createElement("span");
+      t.className = "t";
+      t.textContent = "team " + team;
+      li.appendChild(t);
+      list.appendChild(li);
+    }
+    var n = Number(msg.count);
+    var shown = isFinite(n) ? n : seated.length;
+    $("sim-fill-note").textContent = seated.length
+      ? "seated " + shown + " viewers \u00b7 team " + (msg.team == null ? "any" : String(msg.team))
+      : "no viewers seated";
+  }
+  function simRosterReset() {
+    $("sim-roster").textContent = "";
+    $("sim-fill-note").textContent =
+      "no fill yet: this seats fake viewers the way TikTok seats real ones.";
+  }
+
+  function simReply(msg) {
+    var action = msg.action == null ? "sim" : String(msg.action);
+    if (msg.ok === true) {
+      if (action === "fill") { simFillList(msg); simSay("filled " + (Number(msg.count) || 0) + " viewers", true); return; }
+      if (action === "clear") {
+        simRosterReset();
+        simSay("cleared " + (Number(msg.removed) || 0) + " simulated viewers", true);
+        return;
+      }
+      // "accepted" is the honest word: whether the game applied it is the
+      // Activity row's answer, not this reply's.
+      simSay(action + " accepted \u00b7 " + (msg.user == null ? "?" : String(msg.user)) +
+        " \u00b7 the outcome is the Activity row", true);
+      return;
+    }
+    simSay(action + " refused \u2014 " +
+      (msg.reason == null || msg.reason === "" ? "no reason given" : String(msg.reason)), false);
+  }
+
+  /* The sim-safe filter is the one a fabricated frame can be stamped with and
+     still be read as itself: * (the shipped default) or default.  Anything else
+     is a real account id, and simulated rows would land in its tail. */
+  function renderSimStream() {
+    var el = $("sim-stream");
+    var id = diag.stream.id == null ? "*" : String(diag.stream.id);
+    if (id === "*" || id === "default") { el.hidden = true; el.textContent = ""; return; }
+    el.hidden = false;
+    el.textContent = "stream filter " + id + ": simulated frames are stamped " + id +
+      " too, so they would land in that account's tail. * or default is the sim-safe filter.";
+  }
+  function renderSim() {
+    var stateEl = $("sim-state");
+    if (sim.supported === null) {
+      stateEl.textContent = "waiting for a frame\u2026";
+      stateEl.setAttribute("data-ok", "false");
+    } else if (sim.supported !== true) {
+      stateEl.textContent = "simulator not available";
+      stateEl.setAttribute("data-ok", "false");
+    } else {
+      stateEl.textContent = "sim ready";
+      stateEl.setAttribute("data-ok", "true");
+    }
+    $("sim-unavailable").hidden = sim.supported !== false;
+    var pill = $("sim-viewers");
+    pill.textContent = "fake viewers " + sim.fakeViewers;
+    pill.setAttribute("data-ok", sim.fakeViewers > 0 ? "true" : "false");
+    renderSimStream();
+  }
+
+  /* ---- simulator wiring: every control builds one frame and sends it ------ */
+  function simGiftFrame(user, g, repeat) {
+    return simSendEvent("gift", user,
+      { gift: g.name, giftId: g.id, coins: g.coins, repeat: repeat || 1 });
+  }
+  function simSyncAction() {
+    var a = $("sim-action").value;
+    $("sim-gift-row").hidden = a !== "gift";
+    $("sim-chat-row").hidden = a !== "chat";
+    $("sim-like-row").hidden = a !== "like";
+  }
+  $("sim-action").addEventListener("change", simSyncAction);
+
+  /* The values go out as typed.  A bad count is the server's to refuse, in the
+     server's words; clamping here would hide the very answer the operator is
+     testing for. */
+  function simRaw(id) {
+    var raw = ($(id).value || "").trim();
+    if (raw === "") { return undefined; }
+    var n = Number(raw);
+    return isFinite(n) ? n : raw;
+  }
+
+  $("sim-fill").addEventListener("click", function () {
+    simSend({ t: "sim", action: "fill", count: simRaw("sim-count"), team: $("sim-team").value },
+      "fill");
+  });
+  $("sim-clear").addEventListener("click", function () {
+    simSend({ t: "sim", action: "clear" }, "clear");
+  });
+  $("sim-send").addEventListener("click", function () {
+    var user = simActorFor(simUserName());
+    var a = $("sim-action").value;
+    if (a === "gift") {
+      var g = simGiftPick();
+      simSend({ t: "sim", action: "gift", user: user, gift: g.name, giftId: g.id,
+        coins: g.coins, repeat: simRaw("sim-repeat") }, "gift " + g.name);
+    } else if (a === "chat") {
+      simSend({ t: "sim", action: "chat", user: user, text: $("sim-text").value }, "chat");
+    } else {
+      simSend({ t: "sim", action: "like", user: user, count: simRaw("sim-likes") }, "like");
+    }
+  });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-sim]"), function (btn) {
+    btn.addEventListener("click", function () {
+      simSendEvent(btn.getAttribute("data-sim"), simActorFor(simUserName()));
+    });
+  });
+
+  var simNewViewers = 0;
+  Array.prototype.forEach.call(document.querySelectorAll("[data-scenario]"), function (btn) {
+    btn.addEventListener("click", function () {
+      var kind = btn.getAttribute("data-scenario");
+      var who = simScenarioUser("Ava");
+      if (kind === "seat4") {
+        simSend({ t: "sim", action: "fill", count: 4, team: "any" }, "fill 4");
+      } else if (kind === "chat") {
+        simSendEvent("chat", who, { text: "a:45 p:70" });
+      } else if (kind === "fire") {
+        simSendEvent("chat", who, { text: "fire" });
+      } else if (kind === "like") {
+        simSendEvent("like", who, { count: 1000 });
+      } else if (kind === "gift100") {
+        simGiftFrame(who, simGiftByName("100-coin gift"), 1);
+      } else if (kind === "moneygun") {
+        simGiftFrame(who, simGiftByName("Money Gun"), 1);
+      } else if (kind === "future") {
+        simGiftFrame(who, simGiftByName("Future Encounter"), 1);
+      } else if (kind === "follownew") {
+        // A name nobody has used this page-load, so the follow is a first one.
+        simNewViewers += 1;
+        simSendEvent("follow", "NewViewer" + Date.now().toString(36) + simNewViewers);
+      }
+    });
+  });
 
   /* --------------------------------------------------------------- 1. match -- */
   function fmt(n) {
@@ -2392,6 +2828,14 @@
     renderDiagLive();
   });
 
+  $("diag-nosim").addEventListener("click", function () {
+    diag.nosim = !diag.nosim;
+    var btn = $("diag-nosim");
+    btn.setAttribute("aria-pressed", diag.nosim ? "true" : "false");
+    btn.querySelector(".mk").textContent = diag.nosim ? "\u25cf" : "\u25cb";
+    renderDiagLive();
+  });
+
   $("diag-text").addEventListener("input", function () {
     diag.text = $("diag-text").value || "";
     renderDiagLive();
@@ -2470,6 +2914,9 @@
   });
 
   // Tab order follows the DOM, so every control is reached before the log.
+  simGiftOptions();
+  simSyncAction();
+  renderSim();
   syncEnabled();
   renderDiagNote();
   renderDiagAccount();
