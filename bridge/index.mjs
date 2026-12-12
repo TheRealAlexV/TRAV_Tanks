@@ -97,7 +97,7 @@ function writeStreamFile(path, id) {
 export function createBridge(config = {}) {
   const streamFile = config.streamFile ?? process.env.TANKTOK_STREAM_FILE ?? DEFAULT_STREAM_FILE;
   const cfg = {
-    tikboxUrl: config.tikboxUrl ?? process.env.TIKBOX_WS_URL ?? 'wss://tikbox.vaninollc.com/ws',
+    tikboxUrl: config.tikboxUrl ?? process.env.TIKBOX_WS_URL ?? 'wss://tikbox.therealalexv.com/ws',
     // Precedence on startup: explicit config, persisted file, env, then all streams.
     streamId:
       config.streamId ??

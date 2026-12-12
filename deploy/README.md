@@ -11,7 +11,7 @@
 
 The two ports that matter: **8090** on the CT (game, proxied) and **443** on web01 (public). The bridge publishes none.
 
-Bridge dials out to `TIKBOX_WS_URL` (`wss://tikbox.vaninollc.com/ws`) and `GAME_WS_URL` (`ws://127.0.0.1:8090/game`).
+Bridge dials out to `TIKBOX_WS_URL` (`wss://tikbox.therealalexv.com/ws`) and `GAME_WS_URL` (`ws://127.0.0.1:8090/game`).
 
 ## Files installed
 
@@ -40,7 +40,7 @@ TANKTOK_BRIDGE_TOKEN=<openssl rand -hex 32>
 
 ```ini
 # /etc/tanktok/bridge.env  — 0640 root:tanktok
-TIKBOX_WS_URL=wss://tikbox.vaninollc.com/ws
+TIKBOX_WS_URL=wss://tikbox.therealalexv.com/ws
 TIKTOK_STREAM_ID=default
 GAME_WS_URL=ws://127.0.0.1:8090/game
 TANKTOK_DB=/opt/tanktok/data/tanktok.db
@@ -49,7 +49,7 @@ TANKTOK_BRIDGE_TOKEN=<same value as game.env>
 
 | Var | Code default | Deployed value |
 |---|---|---|
-| `TIKBOX_WS_URL` | `wss://tikbox.vaninollc.com/ws` | same |
+| `TIKBOX_WS_URL` | `wss://tikbox.therealalexv.com/ws` | same |
 | `TIKTOK_STREAM_ID` | `*` (every stream) | `default` (the TikBox stream row id; `@therealalexv` emits `default`, so the handle would match nothing) |
 | `GAME_WS_URL` | `ws://127.0.0.1:8090/game` | same |
 | `TANKTOK_DB` | `<repo>/data/tanktok.db` (`config.mjs:25`) | `/opt/tanktok/data/tanktok.db` |

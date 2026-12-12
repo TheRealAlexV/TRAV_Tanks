@@ -4,7 +4,7 @@
 # Install: /etc/systemd/system/tanktok-bridge.service  (deploy/install.sh does it)
 #
 # LISTENS ON NOTHING. It only dials out twice:
-#   TIKBOX_WS_URL  wss://tikbox.vaninollc.com/ws      (viewers, gifts, likes)
+#   TIKBOX_WS_URL  wss://tikbox.therealalexv.com/ws    (viewers, gifts, likes)
 #   GAME_WS_URL    ws://127.0.0.1:8090/game           (commands, frames, state)
 # so the CT needs no inbound port for it at all.
 #

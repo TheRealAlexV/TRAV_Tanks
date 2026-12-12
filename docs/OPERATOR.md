@@ -166,7 +166,7 @@ obeys it and nothing restarts. The choice is written to
 the environment, so it survives a restart. The id is TikBox's **row id**, not a
 handle: `default` is the seeded row that TikBox uses for `@therealalexv`, and
 any account added later gets its own. The handle itself is edited in TikBox at
-`https://tikbox.vaninollc.com/settings`, so after adding an account there,
+`https://tikbox.therealalexv.com/settings`, so after adding an account there,
 select its row id here or the game keeps reading the old one. An empty id is
 refused with `bad-id`; if writing `stream.json` fails, the bridge logs it and
 the switch still applies for the life of the process.

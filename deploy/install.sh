@@ -165,7 +165,7 @@ else
     cat > "$CONF_DIR/bridge.env" <<'ENV'
 # tanktok-bridge environment. Read by tanktok-bridge.service (EnvironmentFile=).
 # Every var here is read by bridge/index.mjs:56-59. Defaults are the code's own.
-TIKBOX_WS_URL=wss://tikbox.vaninollc.com/ws
+TIKBOX_WS_URL=wss://tikbox.therealalexv.com/ws
 # TikBox stamps every frame with the id of its stream row, not the TikTok
 # handle: the @therealalexv connector emits "default" (ingest/src/connector.js
 # falls back to it). A handle here would filter out every event.

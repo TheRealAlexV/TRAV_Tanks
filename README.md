@@ -49,7 +49,7 @@ game/tanktok/wsserver.py               one selectors loop, 30 Hz
         └──────────────► Node bridge (bridge/index.mjs)
                               │  WS client, same protocol
                               ▼
-                         TikBox ingest (wss://tikbox.vaninollc.com/ws)
+                         TikBox ingest (wss://tikbox.therealalexv.com/ws)
 ```
 
 The game server is the only inbound surface: it serves the pages and the
@@ -95,7 +95,7 @@ Python 3 and Node `>=22` (the bridge has zero npm dependencies).
    node index.mjs
    ```
 
-   `TIKBOX_WS_URL` defaults to `wss://tikbox.vaninollc.com/ws`,
+   `TIKBOX_WS_URL` defaults to `wss://tikbox.therealalexv.com/ws`,
    `TIKTOK_STREAM_ID` to `*` (every stream), `TANKTOK_DB` to the bridge's
    default SQLite path (`index.mjs:77-84`, `config.mjs`). Without a reachable
    TikBox the bridge still connects to the game and serves state/control.
