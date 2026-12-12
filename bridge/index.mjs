@@ -25,6 +25,7 @@ import { TikBoxClient } from './tikbox.mjs';
 import { GameClient } from './game.mjs';
 import { ShellMenu, MENU_MS } from './menu.mjs';
 import { LikeBank } from './likes.mjs';
+import { createSimulator } from './sim.mjs';
 import { parse as parseChat } from './grammar.mjs';
 import {
   DEFAULT_DB_PATH,
@@ -131,6 +132,13 @@ export function createBridge(config = {}) {
 
   /** JSON detail payload for one event, shaped per kind. */
   function diagDetail(ev) {
+    const detail = detailOf(ev);
+    // The console badges a simulator event; it is the same row otherwise.
+    if (ev.simulated) detail.sim = true;
+    return detail;
+  }
+
+  function detailOf(ev) {
     switch (ev.kind) {
       case 'gift':
         return {
@@ -440,6 +448,27 @@ export function createBridge(config = {}) {
     },
   });
 
+  // --- event simulator -----------------------------------------------------
+  // The operator can drive the game as if TikTok were live: every action
+  // becomes a real envelope and runs through the same normaliser and handler a
+  // socket frame does. `fill`/`clear` are roster moves, not events.
+  const sim = createSimulator({
+    onEvent: (ev) => onEvent(ev),
+    seats,
+    store,
+    state,
+    currency: () => (state.ffa ? 'likes' : 'coins'),
+    streamId: cfg.streamId,
+    log,
+    publishOverlay: () => publishOverlay(),
+  });
+
+  function answerSim(msg) {
+    const result = sim.handle(msg);
+    log(`sim ${msg.action} #${msg.id}: ${result.ok ? 'ok' : result.reason}`);
+    game.command({ ...result, id: msg.id });
+  }
+
   // --- ledger control relay ------------------------------------------------
   // The game server forwards seat/kick/credits/reset here because the ledger
   // lives in this process. Every answer goes back as {t:'control_result'} and
@@ -570,6 +599,7 @@ export function createBridge(config = {}) {
     },
     onText: (msg) => {
       if (msg.t === 'control') answerControl(msg);
+      else if (msg.t === 'sim') answerSim(msg);
       else if (msg.t === 'stream') handleStreamFrame(msg);
       else if (msg.ok === false) log(`game refused ${msg.cmd ?? 'command'}: ${msg.reason ?? 'no reason'}`);
     },
@@ -1138,6 +1168,7 @@ export function createBridge(config = {}) {
     events,
     overlayPayload: buildOverlayPayload,
     control: applyControl,
+    sim,
     pump,
     start,
     close,

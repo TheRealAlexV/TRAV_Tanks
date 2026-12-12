@@ -83,6 +83,8 @@ export class Store {
     `);
     this.stmtNameGet = this.db.prepare('SELECT display_name FROM balances WHERE user_id = ?');
     this.stmtMetaGet = this.db.prepare('SELECT value FROM meta WHERE key = ?');
+    this.stmtMetaDelete = this.db.prepare('DELETE FROM meta WHERE key = ?');
+    this.stmtDelete = this.db.prepare('DELETE FROM balances WHERE user_id = ?');
     this.stmtMetaSet = this.db.prepare(`
       INSERT INTO meta (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value
@@ -199,6 +201,19 @@ export class Store {
 
   setMeta(key, value) {
     this.stmtMetaSet.run(String(key), String(value));
+  }
+
+  deleteMeta(key) {
+    this.stmtMetaDelete.run(String(key));
+  }
+
+  /**
+   * Remove a viewer row outright. Used by the simulator's `clear`, which must
+   * leave no trace of the fake ids it filled; real viewers are never deleted.
+   */
+  deleteBalance(userId) {
+    this.stmtDelete.run(String(userId));
+    return this.getBalance(userId) === null;
   }
 
   close() {

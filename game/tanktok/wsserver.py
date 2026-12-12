@@ -128,6 +128,10 @@ ROLE_OPERATOR = "operator"
 # Ledger commands travel over the socket to the bridge, which owns the ledger.
 CONTROL_COMMANDS = frozenset({"seat", "kick", "credits", "reset", "ffa"})
 CONTROL_TIMEOUT = 2.0          # seconds a waiting operator waits for the bridge
+# The simulator's actions (see bridge/sim.mjs). The bridge validates each one;
+# the server only insists on a known verb before spending a round trip.
+SIM_ACTIONS = frozenset({"gift", "chat", "like", "follow", "join", "share",
+                         "subscribe", "fill", "clear"})
 # Diag history lives in the bridge's sqlite database, read-only.  A missing or
 # locked file is not a server error: the query answers ``no-history``.
 DIAG_DB = "/opt/tanktok/data/tanktok.db"
@@ -148,7 +152,7 @@ MAX_TICKETS = 64               # live tickets; older ones are pruned on mint
 OPERATOR_COMMANDS = frozenset({
     "pause", "resume", "takeover", "release", "inject", "mode",
     "seat", "kick", "credits", "reset", "effect", "overlay", "layout",
-    "bots", "botcfg", "match", "rules", "diag", "stream",
+    "bots", "botcfg", "match", "rules", "diag", "stream", "sim",
 })
 # The portrait overlay set: which panes the operator is showing.  This is panel
 # state, not an OBS scene: the server tells the overlays what was asked for and
@@ -902,6 +906,15 @@ class Server:
                     viewer["coins"] = int(viewer.get("credits") or 0) if state.get("currency") != "likes" else 0
                 cleaned.append(viewer)
             state["viewers"] = cleaned
+        # Simulator arming: the console shows one badge while fake viewers are
+        # on the roster. Two fields only, so every 0x03 frame stays small.
+        state["sim"] = {
+            "enabled": True,
+            "fake_viewers": sum(
+                1 for viewer in (state.get("viewers") or [])
+                if isinstance(viewer, dict)
+                and str(viewer.get("id", "")).startswith("sim-")),
+        }
         # Server-owned keys win over the overlay: a bridge must not be able to
         # forge the pause flag or claim a bot seat it does not hold.
         state["paused"] = bool(self.paused)
@@ -1471,6 +1484,12 @@ class Server:
             self._complete_control(command)
             return
 
+        if kind == "sim" and client.role == ROLE_BRIDGE:
+            # The bridge's answer to an operator's simulated event: relayed
+            # unchanged to the op that asked, never treated as a new request.
+            self._complete_sim(command)
+            return
+
         if kind == "diag" and client.role == ROLE_BRIDGE:
             # A live diag event from the bridge: validate, keep, forward. Never a
             # reply and never a raise; a malformed frame is dropped and counted.
@@ -1540,6 +1559,8 @@ class Server:
             self._diag_query(client, command)
         elif kind == "stream":
             self._stream_command(client, command)
+        elif kind == "sim":
+            self._relay_sim(client, command)
 
     def _reply(self, client: Client, payload: dict) -> None:
         self._send_text(client, json.dumps(payload, separators=(",", ":")))
@@ -1619,6 +1640,52 @@ class Server:
         }
         self._send_text(self.bridge, json.dumps(payload, separators=(",", ":")))
 
+    def _relay_sim(self, client: Client, command: dict) -> None:
+        """Forward one simulator action to the bridge, which owns the event.
+
+        The frame reaches the bridge exactly as the console wrote it (minus
+        ``t``), plus the server's pending id so the answer can be matched back.
+        The pending id never leaves the server.
+        """
+        action = command.get("action")
+        if not isinstance(action, str) or action not in SIM_ACTIONS:
+            self._reply(client, {"t": "sim", "ok": False, "reason": "bad-field:action"})
+            return
+        if self.bridge is None or self.bridge.closed:
+            self._reply(client, {"t": "sim", "ok": False, "action": action,
+                                 "reason": "no-bridge"})
+            return
+        self._control_seq += 1
+        cid = self._control_seq
+        payload = {k: v for k, v in command.items() if k not in ("t", "id")}
+        payload.update({"t": "sim", "id": cid})
+        self._pending[cid] = {
+            "client": client,
+            "cmd": "sim",
+            "sim": True,
+            "action": action,
+            "expires": time.monotonic() + CONTROL_TIMEOUT,
+        }
+        self._send_text(self.bridge, json.dumps(payload, separators=(",", ":")))
+
+    def _complete_sim(self, command: dict) -> None:
+        """Route the bridge's simulator answer to the operator that asked."""
+        try:
+            cid = int(command.get("id"))
+        except (TypeError, ValueError):
+            return
+        entry = self._pending.pop(cid, None)
+        if entry is None or not entry.get("sim"):
+            return
+        client = entry["client"]
+        if client.closed:
+            return
+        reply = {k: v for k, v in command.items() if k != "id"}
+        reply["t"] = "sim"
+        reply.setdefault("action", entry.get("action"))
+        reply["ok"] = bool(command.get("ok"))
+        self._reply(client, reply)
+
     def _complete_control(self, command: dict) -> None:
         try:
             cid = int(command.get("id"))
@@ -1648,8 +1715,13 @@ class Server:
             del self._pending[cid]
             client = entry["client"]
             if not client.closed:
-                self._reply(client, {"ok": False, "reason": "bridge-timeout",
-                                     "cmd": entry["cmd"]})
+                if entry.get("sim"):
+                    self._reply(client, {"t": "sim", "ok": False, "action":
+                                         entry.get("action"),
+                                         "reason": "bridge-timeout"})
+                else:
+                    self._reply(client, {"ok": False, "reason": "bridge-timeout",
+                                         "cmd": entry["cmd"]})
 
     # -- diag: the bridge's event feed and the operator's history query ----
     def _accept_diag(self, command: dict) -> None:

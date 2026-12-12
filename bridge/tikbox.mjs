@@ -63,6 +63,9 @@ export function normaliseEvent(env, { streamId = '*' } = {}) {
     followRole: followRoleOf(data),
     ts: toMillis(env.timestamp),
     streamId: String(stream),
+    // A simulator frame is a real frame in every other way; the flag lets the
+    // diagnostics row say so instead of pretending a human sent it.
+    simulated: env.is_simulated === true,
   };
 
   switch (env.event_type) {

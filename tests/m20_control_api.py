@@ -41,6 +41,14 @@ Covered, one printed PASS/FAIL line each:
       history query honours every filter against a seeded sqlite, a missing
       database answers ``no-history``, a viewer is refused, and a ``stream``
       selection relays and lands in ``diag_stream``.
+  12. ``sim``: the event simulator.  Only the operator may send one; each event
+      action answers ``ok`` and becomes a real envelope (a simulated gift is
+      ``applied`` with ``detail.sim`` on its diag row); ``fill`` seats N with 10
+      credits and ``fill team=any`` balances the sides; ``fill count`` 0/41/
+      non-numeric refuses with nobody seated; ``clear`` removes every ``sim-``
+      viewer and leaves a real one; a simulated chat fires for the controller
+      and is ``ignored/not-controller`` for anyone else; the 0x03 frame carries
+      ``sim {enabled, fake_viewers}``.
 
 Contract notes, so this test pins what the code documents rather than a
 wish: a socket starts as a viewer and may always *read* ``state`` (docs/
@@ -188,6 +196,34 @@ def recv_stream(client: WSClient, timeout: float = 3.0):
         if obj is None:
             return None
         if obj.get("t") == "stream":
+            return obj
+
+def recv_sim(client: WSClient, timeout: float = 6.0):
+    """The next ``t:"sim"`` answer, skipping every other text frame."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise AssertionError("no sim answer arrived in time")
+        obj = recv_text(client, left)
+        if obj is None:
+            continue
+        if obj.get("t") == "sim":
+            return obj
+
+def recv_until(client: WSClient, predicate, timeout: float = 8.0):
+    """The first text frame that matches ``predicate``; others are dropped."""
+    deadline = time.monotonic() + timeout
+    seen = []
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise AssertionError(f"no matching frame in time; saw {seen[-6:]!r}")
+        obj = recv_text(client, left)
+        if obj is None:
+            continue
+        seen.append(obj.get("t") or ("state" if "phase" in obj else "?"))
+        if predicate(obj):
             return obj
 
 def diag_query(client: WSClient, filters: dict, qid: str, timeout: float = 6.0):
@@ -816,6 +852,213 @@ def run_seat_harness() -> int:
     return h.port
 
 
+def run_sim_harness() -> int:
+    """Items 12-16: the event simulator, with no TikTok anywhere.
+
+    Every action becomes a real envelope inside the bridge, so the ledger, the
+    turn engine and the diagnostics rows are the ones a live frame makes. Only
+    the operator may send one.
+    """
+    h = Harness(token=TOKEN, bridge_token=BRIDGE_TOKEN)
+    clients: list[WSClient] = []
+    try:
+        h.start_bridge()
+        op = h.client("/game?op=" + TOKEN)
+        clients.append(op)
+        viewer = h.client("/game")
+        clients.append(viewer)
+
+        state = ask_state(op)
+        sim = state.get("sim")
+        check("0x03 carries the simulator block, two fields only",
+              isinstance(sim, dict) and set(sim) == {"enabled", "fake_viewers"}
+              and sim.get("enabled") is True and sim.get("fake_viewers") == 0,
+              repr(sim))
+
+        viewer.send_json({"t": "sim", "action": "join", "user": "eve"})
+        reply = recv_json(viewer)
+        check("a viewer's sim action is refused-auth",
+              reply.get("ok") is False and reply.get("reason") == "refused-auth",
+              repr(reply))
+
+        # -- bad counts refuse with no partial effect -------------------
+        for bad in (0, 41, "abc"):
+            op.send_json({"t": "sim", "action": "fill", "count": bad,
+                          "team": "any", "prefix": "bad"})
+            reply = recv_sim(op)
+            check(f"fill count={bad!r} is refused, bad-field:count",
+                  reply.get("ok") is False
+                  and reply.get("reason") == "bad-field:count", repr(reply))
+        state = ask_state(op)
+        check("a refused fill seats nobody",
+              state.get("sim", {}).get("fake_viewers") == 0
+              and not any(str(v.get("id", "")).startswith("sim-")
+                          for v in (state.get("viewers") or [])),
+              repr(state.get("viewers")))
+
+        # -- fill -------------------------------------------------------
+        op.send_json({"t": "sim", "action": "fill", "count": 6,
+                      "team": "any", "prefix": "m20"})
+        reply = recv_sim(op)
+        seated = reply.get("seated") or []
+        check("fill seats six with ids, names and teams",
+              reply.get("ok") is True and reply.get("count") == 6
+              and [s.get("id") for s in seated]
+              == [f"sim-m20-{i}" for i in range(1, 7)]
+              and all(isinstance(s.get("name"), str) and s.get("name")
+                      for s in seated)
+              and all(s.get("team") in ("A", "B") for s in seated),
+              repr(reply))
+        state = ask_state(op)
+        sim_viewers = [v for v in (state.get("viewers") or [])
+                       if str(v.get("id", "")).startswith("sim-")]
+        check("the filled viewers are on the roster with 10 credits",
+              len(sim_viewers) == 6
+              and all(v.get("credits") == 10 for v in sim_viewers),
+              repr(sim_viewers))
+        check("fill team=any is balanced, three a side",
+              [v.get("team") for v in sim_viewers].count(0) == 3
+              and [v.get("team") for v in sim_viewers].count(1) == 3,
+              repr([v.get("team") for v in sim_viewers]))
+        check("the state counts the fake viewers",
+              state.get("sim", {}).get("fake_viewers") == 6,
+              repr(state.get("sim")))
+
+        op.send_json({"t": "sim", "action": "clear"})
+        reply = recv_sim(op)
+        state = ask_state(op)
+        check("clear removes every simulated viewer",
+              reply.get("ok") is True and reply.get("removed") == 6
+              and state.get("sim", {}).get("fake_viewers") == 0
+              and not any(str(v.get("id", "")).startswith("sim-")
+                          for v in (state.get("viewers") or [])),
+              f"reply={reply!r} sim={state.get('sim')!r}")
+
+        # A real viewer, seated with no credits so no simulated turn can pick
+        # them as controller; clear must leave them alone.
+        op.send_json({"t": "seat", "user": VIEWER})
+        reply = recv_until(op, lambda o: o.get("cmd") == "seat")
+        op.send_json({"t": "credits", "user": VIEWER, "amount": 0,
+                      "mode": "set"})
+        recv_until(op, lambda o: o.get("cmd") == "credits")
+        check("the real viewer is seated alongside the simulator",
+              reply.get("ok") is True, repr(reply))
+
+        # -- every event action answers ok ------------------------------
+        actions = [
+            {"action": "gift", "user": "alice", "gift": "Rose",
+             "giftId": 5655, "coins": 1, "repeat": 1},
+            {"action": "chat", "user": "alice", "text": "hello"},
+            {"action": "like", "user": "alice", "count": 100},
+            {"action": "follow", "user": "alice"},
+            {"action": "join", "user": "alice"},
+            {"action": "share", "user": "alice"},
+            {"action": "subscribe", "user": "alice"},
+        ]
+        for cmd in actions:
+            op.send_json({"t": "sim", **cmd})
+            reply = recv_sim(op)
+            check(f"operator sim {cmd['action']} answers ok",
+                  reply.get("ok") is True and reply.get("action") == cmd["action"]
+                  and str(reply.get("user", "")).startswith("sim-"),
+                  repr(reply))
+
+        # -- the diagnostics row is badged, not faked -------------------
+        op.send_json({"t": "sim", "action": "gift", "user": "badge",
+                      "gift": "Rose", "giftId": 5655, "coins": 1,
+                      "repeat": 1})
+        event = recv_until(
+            op,
+            lambda o: o.get("t") == "diag" and o.get("live") is True
+            and (o.get("ev") or {}).get("kind") == "gift"
+            and ((o.get("ev") or {}).get("user") or {}).get("id") == "sim-badge")
+        ev = event.get("ev") or {}
+        check("a simulated gift's diag row carries detail.sim",
+              (ev.get("detail") or {}).get("sim") is True
+              and ev.get("outcome") == "applied", repr(ev))
+        check("the simulated gift answer is ok too",
+              recv_sim(op).get("ok") is True)
+
+        # -- controller chat fires; a non-controller is recorded --------
+        state = wait_state(op, lambda s: s.get("phase") == "AIMING",
+                           timeout=30, what="the game asking for a shot")
+        team = "A" if state.get("turn") == 0 else "B"
+        op.send_json({"t": "sim", "action": "fill", "count": 2,
+                      "team": team, "prefix": "ctl"})
+        reply = recv_sim(op)
+        check("fill honours an explicit team",
+              reply.get("ok") is True
+              and all(s.get("team") == team
+                      for s in reply.get("seated") or []), repr(reply))
+
+        op.send_json({"t": "sim", "action": "gift", "user": "trigger",
+                      "gift": "Rose", "giftId": 5655, "coins": 1,
+                      "repeat": 1})
+        recv_sim(op)
+        state = wait_state(
+            op,
+            lambda s: s.get("phase") == "AIMING"
+            and str((s.get("turn_viewer") or {}).get("id", "")).startswith("sim-"),
+            timeout=30, what="a simulated viewer's turn")
+        controller = (state.get("turn_viewer") or {}).get("id")
+        others = [v.get("id") for v in (state.get("viewers") or [])
+                  if str(v.get("id", "")).startswith("sim-")
+                  and v.get("id") != controller]
+        check("a simulated gift starts the turn of a simulated viewer",
+              str(controller).startswith("sim-"), repr(controller))
+
+        if others:
+            other = others[0]
+            op.send_json({"t": "sim", "action": "chat",
+                          "user": str(other)[len("sim-"):], "text": "a:45 p:70"})
+            event = recv_until(
+                op,
+                lambda o: o.get("t") == "diag" and o.get("live") is True
+                and (o.get("ev") or {}).get("kind") == "chat"
+                and ((o.get("ev") or {}).get("user") or {}).get("id") == other)
+            ev = event.get("ev") or {}
+            check("a simulated chat from a non-controller is ignored/not-controller",
+                  ev.get("outcome") == "ignored"
+                  and ev.get("reason") == "not-controller", repr(ev))
+            check("that chat still answers ok",
+                  recv_sim(op).get("ok") is True)
+
+        round_at = state.get("round")
+        turn_at = state.get("turn")
+        op.send_json({"t": "sim", "action": "chat",
+                      "user": str(controller)[len("sim-"):],
+                      "text": "a:45 p:70 fire!"})
+        recv_sim(op)
+        moved = wait_state(
+            op,
+            lambda s: s.get("phase") != "AIMING"
+            or s.get("turn") != turn_at or s.get("round") != round_at,
+            timeout=15, what="the simulated controller's shot")
+        check("a simulated chat from the controller fires a shot",
+              (moved.get("phase") != "AIMING"
+               or moved.get("turn") != turn_at
+               or moved.get("round") != round_at), repr(moved.get("phase")))
+
+        # -- clear with a real viewer on the roster ---------------------
+        state = ask_state(op)
+        sim_before = [v.get("id") for v in (state.get("viewers") or [])
+                      if str(v.get("id", "")).startswith("sim-")]
+        op.send_json({"t": "sim", "action": "clear"})
+        reply = recv_sim(op)
+        state = ask_state(op)
+        after = [v.get("id") for v in (state.get("viewers") or [])]
+        check("clear removes only sim ids, leaving the real viewer",
+              reply.get("removed") == len(sim_before)
+              and VIEWER in after
+              and not any(str(v).startswith("sim-") for v in after)
+              and state.get("sim", {}).get("fake_viewers") == 0,
+              f"reply={reply!r} after={after!r}")
+    finally:
+        for client in clients:
+            client.close()
+        h.stop()
+    return h.port
+
 def run_listing_harness() -> int:
     """The console session listing is behind the proxy's auth header."""
     harness = Harness(token=TOKEN, bridge_token=BRIDGE_TOKEN)
@@ -1227,6 +1470,7 @@ def main() -> int:
         run_runtime_harness()
         ports.append(run_listing_harness())
         ports.append(run_seat_harness())
+        ports.append(run_sim_harness())
         run_rules_harness()
         run_diag_harness()
         for port in ports:
